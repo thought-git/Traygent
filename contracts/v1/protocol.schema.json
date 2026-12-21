@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://traygent.local/contracts/v1/protocol.schema.json",
+  "title": "Traygent IPC Protocol v1",
+  "type": "object",
+  "required": ["v", "type", "message_id", "payload"],
+  "properties": {
+    "v": { "type": "integer", "const": 1 },
+    "type": {
+      "type": "string",
+      "enum": [
+        "hook.submit",
+        "hook.cancel",
+        "hook.accepted",
+        "hook.result",
+        "ui.hello",
+        "ui.snapshot",
+        "approval.created",
+        "approval.updated",
+        "approval.review_begin",
+        "approval.review_challenge",
+        "approval.decide",
+        "approval.resolved",
+        "session.updated",
+        "ping",
+        "pong",
+        "error"
+      ]
+    },
+    "message_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "payload": { "type": "object" }
+  },
+  "additionalProperties": false
+}

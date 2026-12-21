@@ -1,0 +1,23 @@
+{
+  "name": "dsh-traygent",
+  "version": "0.1.0",
+  "description": "Traygent native Cordis bridge for DeepSeek Harness (approvals, user questions, and live session status)",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "traygent"
+  ],
+  "type": "module",
+  "main": "lib/index.js",
+  "files": [
+    "lib",
+    "cordis.patch.yml"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "license": "MIT"
+}

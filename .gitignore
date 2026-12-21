@@ -1,0 +1,31 @@
+# Build outputs
+core/target/
+ui/**/bin/
+ui/**/obj/
+dist/
+*.pdb
+*.user
+*.suo
+*.vs/
+
+# Local runtime & user data
+.runtime/
+.cargo-home/
+.dotnet/
+.nuget/
+.tools/
+data/
+portable.flag
+ui-prefs.json
+ui-error.log
+*.bak
+*.tmp
+
+# Node / Electron plugin caches
+node_modules/
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

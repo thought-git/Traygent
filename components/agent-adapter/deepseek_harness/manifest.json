@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "kind": "agent-adapter",
+  "id": "deepseek_harness",
+  "display_name": "DeepSeek Harness",
+  "version": "1.0.0",
+  "author": "Traygent Official",
+  "trust_tier": "official",
+  "description": "DeepSeek Harness Cordis native plugin bridge component",
+  "min_core_version": "0.1.0",
+  "protocol_version": 1,
+  "tested_host_versions": "DeepSeek Harness Desktop",
+  "accent_color": "#4D6BFE",
+  "assets": {
+    "icon": "assets/icon.png",
+    "host_icon_candidates": [
+      "%LOCALAPPDATA%\\Programs\\DeepSeek Harness\\resources\\icon.png"
+    ]
+  },
+  "detect": {
+    "exe_hints": [
+      "%LOCALAPPDATA%\\Programs\\DeepSeek Harness\\DeepSeek Harness.exe"
+    ],
+    "config_dir": "%USERPROFILE%\\.dsh",
+    "installed_markers": [
+      {
+        "file": "%USERPROFILE%\\.dsh\\profiles\\desktop\\package.json",
+        "contains": "dsh-traygent"
+      },
+      {
+        "file": "%USERPROFILE%\\.dsh\\traygent-hooks.json",
+        "contains": "dock-hook"
+      }
+    ]
+  },
+  "window_match": {
+    "process_names": ["DeepSeek Harness.exe", "WindowsTerminal.exe"],
+    "identify_process_names": ["DeepSeek Harness.exe"],
+    "wake_uri": "dsh://open",
+    "supports_thread_deeplink": false
+  },
+  "bridge": {
+    "mode": "host-plugin",
+    "adapter_id": "dsh-cordis-v1",
+    "entry": "payload/dsh-traygent",
+    "install_strategy": "dsh_cordis_plugin",
+    "post_install_notice": {
+      "zh-CN": "已通过 Cordis 插件 dsh-traygent 接入，重启 DeepSeek Harness 生效。",
+      "en-US": "Connected via Cordis plugin dsh-traygent. Restart DeepSeek Harness to activate."
+    }
+  }
+}

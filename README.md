@@ -1,0 +1,75 @@
+<p align="center">
+  <img src="assets/icons/Traygent-256.png" alt="Traygent" width="96" height="96" />
+</p>
+
+# Traygent (v1.0.0)
+
+> A lightweight Windows 11 taskbar-left efficiency widget for monitoring, approving, answering, and jumping across multiple AI coding agents — built with **Rust** (`dock-hub` / `dock-ctl` / standalone adapters) + **WinUI 3** (`Traygent.UI`).
+
+---
+
+## Features / 核心特性
+
+- **Taskbar-Left Floating Capsule（任务栏左侧融合胶囊）**
+  - Docks cleanly onto the empty left side of Windows 11's centered taskbar, tracking auto-hide glide smoothly and staying above `Shell_TrayWnd` (including Start Menu & TranslucentTB).
+  - Real-time status indicators, breathing flash alerts, pending badge counter, drag-to-reorder icons, and auto-clear when switching back to the agent window.
+- **Quick Approval & Interactive Question Flyout（快捷审批与问答浮窗）**
+  - Approve, deny, reply to multi-choice/custom questions, or run two-phase high-risk review directly from the taskbar without context-switching.
+  - Native Windows 11 Acrylic backdrop, Light/Dark/System theme, customizable notification chime & volume, per-agent independent flash/sound controls, Do Not Disturb, Privacy Mode, and history export (JSON / Markdown).
+- **Decoupled Component Architecture（本体与组件分离架构）**
+  - Core ships lightweight and stable; agent bridges (`Antigravity`, `Codex`, `DeepSeek Harness`, and community agents) and community language packs are packaged as independently versioned `.tgcomp` bundles with SHA-256 verification, atomic upgrades, and one-click rollback.
+  - Built-in **简体中文** and **English** instant switching; community language packs (`locale-pack`) hot-load without restart.
+- **Fail-Open Safety Design（安全兜底）**
+  - Every hook adapter operates with bounded stdin/deadlines and fail-open fallback to the host agent's native UI if `dock-hub` is offline or timed out.
+
+---
+
+## Repository Layout
+
+```text
+├── core/                  # Rust workspace (dock-protocol, dock-ipc, dock-policy, dock-adapters, dock-hub, dock-hook, dock-ctl, dock-sim)
+├── ui/Traygent.UI/       # WinUI 3 (.NET 10 / Windows App SDK) taskbar capsule & flyout
+├── components/            # Official component manifests (agent-adapter / locale-pack spec)
+├── integrations/          # Native host plugins (e.g., DeepSeek Harness Cordis plugin)
+├── contracts/v1/          # Protocol v1 JSON schema & capability matrix
+├── installer/             # Inno Setup 6/7 Windows installer script
+├── scripts/               # Component packing & release build pipeline
+└── docs/                  # Architecture notes & Community Component SDK
+```
+
+---
+
+## Quick Build (Windows 11 x64)
+
+### Prerequisites
+- Windows 11 (x64)
+- Rust toolchain (`stable-x86_64-pc-windows-msvc`)
+- .NET 10 SDK + Windows App SDK workload
+- Optional: Inno Setup 6/7 (`ISCC.exe`) for building `Setup.exe`
+
+### Run Tests
+```powershell
+cd core
+cargo test --workspace
+```
+
+### Build Core, Portable ZIP, Installer & Separated Components
+```powershell
+.\scripts\build-release.ps1 -Version "1.0.0"
+```
+
+Outputs are generated under `dist/`:
+- `Traygent-v1.0.0-win-x64-Setup.exe` (when Inno Setup is installed)
+- `Traygent-v1.0.0-win-x64-portable.zip` (portable mode with `portable.flag`)
+- `components/*.tgcomp` + `components/registry.json`
+- `SHA256SUMS.txt`
+
+---
+
+## Extending with Community Components & Translations
+
+Both new AI agent adapters (`kind: "agent-adapter"`) and additional UI languages (`kind: "locale-pack"`) use the exact same `.tgcomp` specification. See [docs/COMPONENT_SDK.md](docs/COMPONENT_SDK.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+[MIT](LICENSE)

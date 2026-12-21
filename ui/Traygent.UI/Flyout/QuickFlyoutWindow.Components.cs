@@ -1,0 +1,734 @@
+using Traygent.UI.Components;
+using Traygent.UI.Interop;
+using Traygent.UI.Localization;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+
+namespace Traygent.UI.Flyout;
+
+public sealed partial class QuickFlyoutWindow
+{
+    private string _activeCompKind = "agent-adapter";
+    private bool _componentsReturnToMain;
+    private bool _compBusy;
+    private string? _armedUninstallKey;
+    private int _armedUninstallVersion;
+    private List<InstalledComponentDto> _installedComps = [];
+    private Dictionary<string, Win32Shell.AgentBridgeStatus> _cachedLiveBridges = new(StringComparer.OrdinalIgnoreCase);
+    private RegistryIndexDto? _cachedRegistry;
+    private string? _cachedRegistrySource;
+
+    private void ApplyComponentsLocalization()
+    {
+        ExtraLocalesLabel.Text = Loc.T("settings.extra_locales_label");
+        SettingsCompMgrTitle.Text = Loc.T("settings.comp_mgr_title");
+        SettingsCompMgrSub.Text = Loc.T("settings.comp_mgr_sub");
+
+        CompHeaderLabel.Text = Loc.T("comp.header");
+        CompBackLabel.Text = Loc.T("common.back");
+        CompCheckUpdatesLabel.Text = Loc.T("comp.check_updates");
+        CompImportLabel.Text = Loc.T("comp.import_pkg");
+        UpdateCompTabStyles();
+    }
+
+    private void UpdateCompTabStyles()
+    {
+        var activeStyle = (Style)Application.Current.Resources["SegmentedTabActiveStyle"];
+        var normalStyle = (Style)Application.Current.Resources["SegmentedTabStyle"];
+        CompTabAgents.Style = _activeCompKind == "agent-adapter" ? activeStyle : normalStyle;
+        CompTabLocales.Style = _activeCompKind == "locale-pack" ? activeStyle : normalStyle;
+        CompTabAgents.Content = BuildCenteredTabLabel(Loc.T("comp.tab_agents"));
+        CompTabLocales.Content = BuildCenteredTabLabel(Loc.T("comp.tab_locales"));
+    }
+
+    private void RefreshExtraLocalesPanel()
+    {
+        ExtraLocalesPanel.Children.Clear();
+        var externals = ComponentRegistry.ExternalLocales;
+        if (externals.Count == 0)
+        {
+            ExtraLocalesHost.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        ExtraLocalesHost.Visibility = Visibility.Visible;
+        var activeStyle = (Style)Application.Current.Resources["SegmentedTabActiveStyle"];
+        var normalStyle = (Style)Application.Current.Resources["SegmentedTabStyle"];
+
+        foreach (var loc in externals)
+        {
+            var isSelected = string.Equals(_store.LanguageMode, loc.Code, StringComparison.OrdinalIgnoreCase);
+            var btn = new Button
+            {
+                Style = isSelected ? activeStyle : normalStyle,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                Tag = loc.Code,
+                Padding = new Thickness(10, 6, 10, 6)
+            };
+            var row = new Grid { ColumnSpacing = 8 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.Children.Add(new TextBlock
+            {
+                Text = $"{loc.NativeName} ({loc.Code})",
+                FontSize = 12,
+                TextLineBounds = TextLineBounds.Tight,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            var meta = new TextBlock
+            {
+                Text = $"v{loc.Version}",
+                FontSize = 10.5,
+                Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Grid.SetColumn(meta, 1);
+            row.Children.Add(meta);
+            btn.Content = row;
+            btn.Click += LanguageMode_Click;
+            ExtraLocalesPanel.Children.Add(btn);
+        }
+    }
+
+    private void OpenComponents_Click(object sender, RoutedEventArgs e)
+        => ShowComponentsSubView(returnToMain: false);
+
+    private void BackFromComponents_Click(object sender, RoutedEventArgs e)
+    {
+        if (_componentsReturnToMain) ShowMainSubView();
+        else ShowSettingsSubView();
+    }
+
+    private void ShowComponentsSubView(bool returnToMain, string? initialKind = null)
+    {
+        DisarmClearHistory();
+        _armedUninstallKey = null;
+        _componentsReturnToMain = returnToMain;
+        if (!string.IsNullOrWhiteSpace(initialKind)) _activeCompKind = initialKind;
+
+        MainView.Visibility = Visibility.Collapsed;
+        ReviewView.Visibility = Visibility.Collapsed;
+        HistoryView.Visibility = Visibility.Collapsed;
+        SettingsView.Visibility = Visibility.Collapsed;
+        AlertSettingsView.Visibility = Visibility.Collapsed;
+        ComponentsView.Visibility = Visibility.Visible;
+
+        UpdateCompTabStyles();
+        ComponentsScrollViewer.ChangeView(null, 0, null, disableAnimation: true);
+        DispatcherQueue.TryEnqueue(() => ComponentsScrollViewer.ChangeView(null, 0, null, disableAnimation: true));
+        _ = RefreshComponentsViewAsync(fetchRegistry: _cachedRegistry is null);
+    }
+
+    private void CompTab_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string kind })
+        {
+            _activeCompKind = kind;
+            _armedUninstallKey = null;
+            UpdateCompTabStyles();
+            RenderComponentsList();
+        }
+    }
+
+    private async void CheckComponentUpdates_Click(object sender, RoutedEventArgs e)
+    {
+        if (_compBusy) return;
+        try
+        {
+            await RefreshComponentsViewAsync(fetchRegistry: true, notifyUser: true);
+        }
+        catch (Exception ex)
+        {
+            ShowToast(Loc.F("comp.toast_check_failed", ex.Message));
+        }
+    }
+
+    private async void ImportComponentPackage_Click(object sender, RoutedEventArgs e)
+    {
+        if (_compBusy) return;
+        string? picked;
+        _dialogOpen = true;
+        _store.IsModalDialogOpen = true;
+        try
+        {
+            picked = Win32Shell.PickComponentPackageFile(_hwnd);
+        }
+        finally
+        {
+            _store.IsModalDialogOpen = false;
+            _dialogOpen = false;
+            if (_store.FlyoutVisible) _ = Win32Shell.TrySetForeground(_hwnd);
+        }
+
+        if (string.IsNullOrWhiteSpace(picked)) return;
+
+        _compBusy = true;
+        CompCheckUpdatesBtn.IsEnabled = false;
+        CompImportBtn.IsEnabled = false;
+        try
+        {
+            var res = await ComponentManagerClient.InstallPackageAsync(picked);
+            if (res.Ok)
+            {
+                ComponentRegistry.Reload();
+                if (string.Equals(res.Kind, "locale-pack", StringComparison.OrdinalIgnoreCase))
+                {
+                    _activeCompKind = "locale-pack";
+                    UpdateCompTabStyles();
+                }
+                else if (string.Equals(res.Kind, "agent-adapter", StringComparison.OrdinalIgnoreCase))
+                {
+                    _activeCompKind = "agent-adapter";
+                    UpdateCompTabStyles();
+                }
+
+                var notice = PickLocalizedNotice(res.PostInstallNotice);
+                ShowToast(!string.IsNullOrWhiteSpace(notice)
+                    ? notice!
+                    : Loc.F("comp.toast_installed", res.Id ?? Path.GetFileName(picked), res.Version ?? ""));
+                await ReloadComponentsCoreAsync(fetchRegistry: false, notifyUser: false);
+                RefreshSettingsView();
+                RefreshUi();
+            }
+            else
+            {
+                ShowToast(Loc.F("comp.toast_install_failed", res.Message));
+            }
+        }
+        catch (Exception ex)
+        {
+            ShowToast(Loc.F("comp.toast_install_failed", ex.Message));
+        }
+        finally
+        {
+            _compBusy = false;
+            CompCheckUpdatesBtn.IsEnabled = true;
+            CompImportBtn.IsEnabled = true;
+        }
+    }
+
+    private async Task RefreshComponentsViewAsync(bool fetchRegistry, bool notifyUser = false)
+    {
+        if (_compBusy) return;
+        _compBusy = true;
+        CompCheckUpdatesBtn.IsEnabled = false;
+        CompImportBtn.IsEnabled = false;
+        try
+        {
+            await ReloadComponentsCoreAsync(fetchRegistry, notifyUser);
+        }
+        finally
+        {
+            _compBusy = false;
+            CompCheckUpdatesBtn.IsEnabled = true;
+            CompImportBtn.IsEnabled = true;
+        }
+    }
+
+    private async Task ReloadComponentsCoreAsync(bool fetchRegistry, bool notifyUser)
+    {
+        if (fetchRegistry) CompRegistryStatusText.Text = Loc.T("comp.checking");
+
+        var listTask = ComponentManagerClient.ListInstalledAsync();
+        var probeTask = Task.Run(() => Win32Shell.ProbeAgentBridgesFast());
+        _installedComps = await listTask;
+        var bridges = await probeTask;
+        _cachedLiveBridges = bridges.ToDictionary(b => b.Key, StringComparer.OrdinalIgnoreCase);
+
+        if (fetchRegistry)
+        {
+            var (idx, src, err) = await ComponentManagerClient.FetchRegistryAsync();
+            if (idx is not null)
+            {
+                _cachedRegistry = idx;
+                _cachedRegistrySource = src;
+                if (notifyUser)
+                {
+                    var updates = CountAvailableUpdates();
+                    ShowToast(Loc.F("comp.toast_checked", updates));
+                }
+            }
+            else if (notifyUser && !string.IsNullOrWhiteSpace(err))
+            {
+                ShowToast(Loc.F("comp.toast_check_failed", err));
+            }
+        }
+        UpdateRegistryStatusBanner();
+        RenderComponentsList();
+    }
+
+    private void UpdateRegistryStatusBanner()
+    {
+        if (_armedUninstallKey is not null)
+        {
+            CompRegistryStatusText.Text = Loc.T("comp.toast_uninstall_arm");
+            CompRegistryStatusText.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 232, 90, 99));
+            return;
+        }
+        CompRegistryStatusText.Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
+        if (_cachedRegistry is null || string.IsNullOrWhiteSpace(_cachedRegistrySource))
+        {
+            CompRegistryStatusText.Text = Loc.T("comp.source_offline");
+            return;
+        }
+        var isRemote = _cachedRegistrySource.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+            || _cachedRegistrySource.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+        CompRegistryStatusText.Text = isRemote
+            ? Loc.F("comp.source_remote", _cachedRegistry.Components.Count)
+            : Loc.F("comp.source_local", _cachedRegistry.Components.Count);
+    }
+
+    private int CountAvailableUpdates()
+    {
+        if (_cachedRegistry is null) return 0;
+        var count = 0;
+        foreach (var reg in _cachedRegistry.Components)
+        {
+            var inst = _installedComps.FirstOrDefault(x =>
+                string.Equals(x.Kind, reg.Kind, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(x.Id, reg.Id, StringComparison.OrdinalIgnoreCase));
+            if (inst is not null && ComponentManagerClient.IsNewerVersion(reg.Version, inst.ActiveVersion))
+            {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private void RenderComponentsList()
+    {
+        ComponentsPanel.Children.Clear();
+        var liveBridges = _activeCompKind == "agent-adapter"
+            ? _cachedLiveBridges
+            : new Dictionary<string, Win32Shell.AgentBridgeStatus>(StringComparer.OrdinalIgnoreCase);
+
+        var installedOfKind = _installedComps
+            .Where(c => string.Equals(c.Kind, _activeCompKind, StringComparison.OrdinalIgnoreCase))
+            .ToDictionary(c => c.Id, StringComparer.OrdinalIgnoreCase);
+        var remoteOfKind = (_cachedRegistry?.Components ?? [])
+            .Where(c => string.Equals(c.Kind, _activeCompKind, StringComparison.OrdinalIgnoreCase))
+            .ToDictionary(c => c.Id, StringComparer.OrdinalIgnoreCase);
+
+        var allIds = installedOfKind.Keys
+            .Union(remoteOfKind.Keys, StringComparer.OrdinalIgnoreCase)
+            .OrderBy(id =>
+            {
+                if (installedOfKind.TryGetValue(id, out var i)) return i.DisplayName;
+                if (remoteOfKind.TryGetValue(id, out var r)) return r.DisplayName;
+                return id;
+            }, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        if (allIds.Count == 0)
+        {
+            ComponentsPanel.Children.Add(new TextBlock
+            {
+                Text = _activeCompKind == "agent-adapter" ? Loc.T("comp.empty_agents") : Loc.T("comp.empty_locales"),
+                FontSize = 12,
+                TextWrapping = TextWrapping.Wrap,
+                TextAlignment = TextAlignment.Center,
+                Margin = new Thickness(12, 36, 12, 12),
+                Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+            });
+            return;
+        }
+
+        foreach (var id in allIds)
+        {
+            installedOfKind.TryGetValue(id, out var inst);
+            remoteOfKind.TryGetValue(id, out var rem);
+            liveBridges.TryGetValue(id, out var bridge);
+            ComponentsPanel.Children.Add(BuildComponentCard(id, inst, rem, bridge));
+        }
+    }
+
+    private UIElement BuildComponentCard(
+        string id,
+        InstalledComponentDto? inst,
+        RegistryComponentDto? rem,
+        Win32Shell.AgentBridgeStatus? bridge)
+    {
+        var isAgent = _activeCompKind == "agent-adapter";
+        var displayName = inst?.DisplayName ?? rem?.DisplayName ?? ComponentRegistry.GetAgentDisplayName(id);
+        var version = inst?.ActiveVersion ?? rem?.Version ?? "1.0.0";
+        var trustTier = inst?.TrustTier ?? rem?.TrustTier ?? "community";
+        var author = !string.IsNullOrWhiteSpace(inst?.Author) ? inst!.Author : (rem?.Author ?? "");
+        var hasUpdate = inst is not null && rem is not null && ComponentManagerClient.IsNewerVersion(rem.Version, inst.ActiveVersion);
+
+        var body = new StackPanel { Spacing = 8 };
+
+        // Row 1: Title + Version + Trust badge + Status badge
+        var topRow = new Grid { ColumnSpacing = 8 };
+        topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var titleStack = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+        if (isAgent)
+        {
+            titleStack.Children.Add(new Microsoft.UI.Xaml.Shapes.Ellipse
+            {
+                Width = 8,
+                Height = 8,
+                Fill = new SolidColorBrush(AgentBrandColor(id)),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+        }
+        else
+        {
+            titleStack.Children.Add(new FontIcon
+            {
+                Glyph = "\uE774",
+                FontSize = 12,
+                VerticalAlignment = VerticalAlignment.Center,
+                Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+            });
+        }
+        titleStack.Children.Add(new TextBlock
+        {
+            Text = displayName,
+            FontSize = 13,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            TextLineBounds = TextLineBounds.Tight,
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        titleStack.Children.Add(new TextBlock
+        {
+            Text = $"v{version}",
+            FontSize = 10.5,
+            Foreground = (Brush)Application.Current.Resources["TextFillColorTertiaryBrush"],
+            VerticalAlignment = VerticalAlignment.Center
+        });
+
+        var isOfficial = string.Equals(trustTier, "official", StringComparison.OrdinalIgnoreCase);
+        titleStack.Children.Add(BuildStatusBadge(
+            isOfficial ? Loc.T("comp.trust_official") : Loc.T("comp.trust_community"),
+            isOfficial
+                ? Windows.UI.Color.FromArgb(255, 66, 153, 255)
+                : Windows.UI.Color.FromArgb(255, 168, 132, 245)));
+        topRow.Children.Add(titleStack);
+
+        var (badgeText, badgeColor) = ResolveComponentBadge(isAgent, id, inst, rem, bridge, hasUpdate);
+        var statusBadge = BuildStatusBadge(badgeText, badgeColor);
+        Grid.SetColumn(statusBadge, 1);
+        topRow.Children.Add(statusBadge);
+        body.Children.Add(topRow);
+
+        // Row 2: Subtitle (live bridge status or author/summary)
+        var subText = bridge?.Detail;
+        if (string.IsNullOrWhiteSpace(subText))
+        {
+            if (rem?.Summary is { Count: > 0 })
+            {
+                subText = rem.Summary.TryGetValue(Loc.ActiveLocale, out var s1) ? s1 : rem.Summary.Values.First();
+            }
+            else if (!string.IsNullOrWhiteSpace(author))
+            {
+                subText = author;
+            }
+        }
+        if (!string.IsNullOrWhiteSpace(subText))
+        {
+            body.Children.Add(new TextBlock
+            {
+                Text = subText,
+                FontSize = 11.5,
+                TextWrapping = TextWrapping.Wrap,
+                Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+            });
+        }
+
+        // Row 3: Action buttons
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        var accentStyle = Application.Current.Resources.TryGetValue("AccentButtonStyle", out var accObj) ? accObj as Style : null;
+        if (inst is null && rem is not null)
+        {
+            var installBtn = new Button
+            {
+                Style = accentStyle,
+                Padding = new Thickness(10, 5, 10, 5),
+                CornerRadius = new CornerRadius(6),
+                Content = new TextBlock
+                {
+                    Text = isAgent ? Loc.T("comp.btn_install") : Loc.T("comp.btn_install_locale"),
+                    FontSize = 11.5,
+                    TextLineBounds = TextLineBounds.Tight
+                }
+            };
+            installBtn.Click += async (_, _) => await RunRegistryInstallAsync(rem);
+            actions.Children.Add(installBtn);
+        }
+        else if (inst is not null)
+        {
+            if (hasUpdate && rem is not null)
+            {
+                var updBtn = new Button
+                {
+                    Style = accentStyle,
+                    Padding = new Thickness(10, 5, 10, 5),
+                    CornerRadius = new CornerRadius(6),
+                    Content = new TextBlock
+                    {
+                        Text = Loc.F("comp.btn_update", rem.Version),
+                        FontSize = 11.5,
+                        TextLineBounds = TextLineBounds.Tight
+                    }
+                };
+                updBtn.Click += async (_, _) => await RunRegistryInstallAsync(rem);
+                actions.Children.Add(updBtn);
+            }
+
+            if (!isAgent && !string.Equals(_store.LanguageMode, id, StringComparison.OrdinalIgnoreCase))
+            {
+                var useBtn = new Button
+                {
+                    Padding = new Thickness(10, 5, 10, 5),
+                    CornerRadius = new CornerRadius(6),
+                    Content = new TextBlock
+                    {
+                        Text = Loc.T("comp.btn_use_locale"),
+                        FontSize = 11.5,
+                        TextLineBounds = TextLineBounds.Tight
+                    }
+                };
+                useBtn.Click += (_, _) =>
+                {
+                    _store.SetLanguageMode(id);
+                    ApplyLocalization(force: true);
+                    RefreshUi();
+                    RefreshSettingsView();
+                    RenderComponentsList();
+                    ShowToast(Loc.F("comp.toast_locale_switched", displayName));
+                };
+                actions.Children.Add(useBtn);
+            }
+
+            if (inst.CanRollback && !string.IsNullOrWhiteSpace(inst.PreviousVersion))
+            {
+                var rbBtn = new Button
+                {
+                    Padding = new Thickness(9, 5, 9, 5),
+                    CornerRadius = new CornerRadius(6),
+                    Content = new TextBlock
+                    {
+                        Text = Loc.F("comp.btn_rollback", inst.PreviousVersion!),
+                        FontSize = 11.5,
+                        TextLineBounds = TextLineBounds.Tight
+                    }
+                };
+                rbBtn.Click += async (_, _) => await RunRollbackAsync(inst.Kind, inst.Id, displayName);
+                actions.Children.Add(rbBtn);
+            }
+
+            var armKey = $"{inst.Kind}:{inst.Id}";
+            var isArmed = _armedUninstallKey == armKey;
+            var rmBtn = new Button
+            {
+                Style = (Style)Application.Current.Resources["SubtleIconButtonStyle"],
+                Padding = new Thickness(9, 5, 9, 5),
+                Content = new TextBlock
+                {
+                    Text = isArmed ? Loc.T("comp.btn_uninstall_confirm") : Loc.T("comp.btn_uninstall"),
+                    FontSize = 11.5,
+                    TextLineBounds = TextLineBounds.Tight,
+                    Foreground = isArmed
+                        ? new SolidColorBrush(Windows.UI.Color.FromArgb(255, 232, 90, 99))
+                        : (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+                }
+            };
+            rmBtn.Click += async (_, _) =>
+            {
+                if (_armedUninstallKey != armKey)
+                {
+                    _armedUninstallKey = armKey;
+                    var ver = ++_armedUninstallVersion;
+                    UpdateRegistryStatusBanner();
+                    RenderComponentsList();
+                    _ = Task.Delay(5000).ContinueWith(_ => DispatcherQueue.TryEnqueue(() =>
+                    {
+                        if (_armedUninstallVersion == ver && _armedUninstallKey == armKey)
+                        {
+                            _armedUninstallKey = null;
+                            if (ComponentsView.Visibility == Visibility.Visible)
+                            {
+                                UpdateRegistryStatusBanner();
+                                RenderComponentsList();
+                            }
+                        }
+                    }));
+                    return;
+                }
+                _armedUninstallKey = null;
+                UpdateRegistryStatusBanner();
+                await RunUninstallAsync(inst.Kind, inst.Id, displayName);
+            };
+            actions.Children.Add(rmBtn);
+        }
+
+        if (actions.Children.Count > 0)
+        {
+            body.Children.Add(actions);
+        }
+
+        return new Border
+        {
+            CornerRadius = new CornerRadius(10),
+            BorderThickness = new Thickness(1),
+            BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
+            Background = (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"],
+            Padding = new Thickness(12, 10, 12, 10),
+            Child = body
+        };
+    }
+
+    private (string Label, Windows.UI.Color Color) ResolveComponentBadge(
+        bool isAgent,
+        string id,
+        InstalledComponentDto? inst,
+        RegistryComponentDto? rem,
+        Win32Shell.AgentBridgeStatus? bridge,
+        bool hasUpdate)
+    {
+        if (inst is null)
+            return (Loc.T("comp.badge_not_installed"), Windows.UI.Color.FromArgb(255, 148, 163, 184));
+        if (hasUpdate && rem is not null)
+            return (Loc.F("comp.badge_update", rem.Version), Windows.UI.Color.FromArgb(255, 246, 187, 82));
+        if (!isAgent)
+        {
+            var isCurrent = string.Equals(_store.LanguageMode, id, StringComparison.OrdinalIgnoreCase);
+            return isCurrent
+                ? (Loc.T("comp.badge_active_locale"), Windows.UI.Color.FromArgb(255, 81, 213, 148))
+                : (Loc.T("comp.badge_installed"), Windows.UI.Color.FromArgb(255, 96, 180, 255));
+        }
+        if (bridge is not null)
+        {
+            return !bridge.Configured
+                ? (Loc.T("badge.not_configured"), Windows.UI.Color.FromArgb(255, 246, 187, 82))
+                : bridge.Running
+                    ? (Loc.T("badge.running"), Windows.UI.Color.FromArgb(255, 81, 213, 148))
+                    : (Loc.T("badge.configured_stopped"), Windows.UI.Color.FromArgb(255, 148, 163, 184));
+        }
+        return (Loc.T("comp.badge_installed"), Windows.UI.Color.FromArgb(255, 81, 213, 148));
+    }
+
+    private async Task RunRegistryInstallAsync(RegistryComponentDto entry)
+    {
+        if (_compBusy) return;
+        _compBusy = true;
+        CompCheckUpdatesBtn.IsEnabled = false;
+        CompImportBtn.IsEnabled = false;
+        try
+        {
+            var res = await ComponentManagerClient.InstallFromRegistryAsync(entry, _cachedRegistrySource);
+            if (res.Ok)
+            {
+                ComponentRegistry.Reload();
+                var notice = PickLocalizedNotice(res.PostInstallNotice);
+                ShowToast(!string.IsNullOrWhiteSpace(notice)
+                    ? notice!
+                    : Loc.F("comp.toast_installed", entry.DisplayName, entry.Version));
+                await ReloadComponentsCoreAsync(fetchRegistry: false, notifyUser: false);
+                RefreshSettingsView();
+                RefreshUi();
+            }
+            else
+            {
+                ShowToast(Loc.F("comp.toast_install_failed", res.Message));
+            }
+        }
+        catch (Exception ex)
+        {
+            ShowToast(Loc.F("comp.toast_install_failed", ex.Message));
+        }
+        finally
+        {
+            _compBusy = false;
+            CompCheckUpdatesBtn.IsEnabled = true;
+            CompImportBtn.IsEnabled = true;
+        }
+    }
+
+    private async Task RunRollbackAsync(string kind, string id, string displayName)
+    {
+        if (_compBusy) return;
+        _compBusy = true;
+        CompCheckUpdatesBtn.IsEnabled = false;
+        CompImportBtn.IsEnabled = false;
+        try
+        {
+            var res = await ComponentManagerClient.RollbackComponentAsync(kind, id);
+            if (res.Ok)
+            {
+                ComponentRegistry.Reload();
+                if (kind == "locale-pack") Loc.SetLanguage(_store.LanguageMode, forceReload: true);
+                ApplyLocalization(force: true);
+                ShowToast(Loc.F("comp.toast_rolled_back", displayName));
+                await ReloadComponentsCoreAsync(fetchRegistry: false, notifyUser: false);
+                RefreshSettingsView();
+                RefreshUi();
+            }
+            else
+            {
+                ShowToast(Loc.F("comp.toast_rollback_failed", res.Message));
+            }
+        }
+        catch (Exception ex)
+        {
+            ShowToast(Loc.F("comp.toast_rollback_failed", ex.Message));
+        }
+        finally
+        {
+            _compBusy = false;
+            CompCheckUpdatesBtn.IsEnabled = true;
+            CompImportBtn.IsEnabled = true;
+        }
+    }
+
+    private async Task RunUninstallAsync(string kind, string id, string displayName)
+    {
+        if (_compBusy) return;
+        _compBusy = true;
+        CompCheckUpdatesBtn.IsEnabled = false;
+        CompImportBtn.IsEnabled = false;
+        try
+        {
+            var res = await ComponentManagerClient.UninstallComponentAsync(kind, id);
+            if (res.Ok)
+            {
+                ComponentRegistry.Reload();
+                if (kind == "locale-pack" && string.Equals(_store.LanguageMode, id, StringComparison.OrdinalIgnoreCase))
+                {
+                    _store.SetLanguageMode("system");
+                    ApplyLocalization(force: true);
+                }
+                ShowToast(Loc.F("comp.toast_uninstalled", displayName));
+                await ReloadComponentsCoreAsync(fetchRegistry: false, notifyUser: false);
+                RefreshSettingsView();
+                RefreshUi();
+            }
+            else
+            {
+                ShowToast(Loc.F("comp.toast_uninstall_failed", res.Message));
+            }
+        }
+        catch (Exception ex)
+        {
+            ShowToast(Loc.F("comp.toast_uninstall_failed", ex.Message));
+        }
+        finally
+        {
+            _compBusy = false;
+            CompCheckUpdatesBtn.IsEnabled = true;
+            CompImportBtn.IsEnabled = true;
+        }
+    }
+
+    private static string? PickLocalizedNotice(Dictionary<string, string>? notices)
+    {
+        if (notices is null || notices.Count == 0) return null;
+        if (notices.TryGetValue(Loc.ActiveLocale, out var exact) && !string.IsNullOrWhiteSpace(exact)) return exact;
+        if (notices.TryGetValue("en-US", out var en) && !string.IsNullOrWhiteSpace(en)) return en;
+        return notices.Values.FirstOrDefault(v => !string.IsNullOrWhiteSpace(v));
+    }
+}

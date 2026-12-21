@@ -1,0 +1,2407 @@
+using System.Runtime.InteropServices;
+using Traygent.UI.Components;
+using Traygent.UI.Interop;
+using Traygent.UI.Ipc;
+using Traygent.UI.Localization;
+using Traygent.UI.Protocol;
+using Traygent.UI.State;
+using Microsoft.UI;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.Graphics;
+using Windows.System;
+using WinRT.Interop;
+
+namespace Traygent.UI.Flyout;
+
+public sealed partial class QuickFlyoutWindow : Window
+{
+    private const int WH_KEYBOARD_LL = 13;
+    private const int WH_MOUSE_LL = 14;
+    private const int WM_KEYDOWN = 0x0100;
+    private const int WM_LBUTTONDOWN = 0x0201;
+    private const int WM_RBUTTONDOWN = 0x0204;
+    private const int WM_MBUTTONDOWN = 0x0207;
+    private const uint WM_MOUSEACTIVATE = 0x0021;
+    private const int MA_ACTIVATE = 1;
+    private const int MA_NOACTIVATE = 3;
+    private const int VK_ESCAPE = 0x1B;
+    private const int GWLP_WNDPROC = -4;
+    private const int GWL_EXSTYLE = -20;
+    private const nint WS_EX_NOACTIVATE = 0x08000000;
+
+    private sealed class QuestionDraft
+    {
+        public Dictionary<int, HashSet<string>> SelectedOptions { get; } = new();
+        public Dictionary<int, string> CustomTexts { get; } = new();
+    }
+
+    private readonly DockStore _store;
+    private readonly HubPipeClient _pipe;
+    private readonly AppWindow _appWindow;
+    private readonly nint _hwnd;
+    private readonly LowLevelMouseProc _mouseHookProc;
+    private readonly LowLevelKeyboardProc _keyboardHookProc;
+    private readonly SubclassWndProc _subclassWndProc;
+    private readonly nint _origWndProc;
+    private readonly Dictionary<string, QuestionDraft> _questionDrafts = new();
+    private readonly HashSet<string> _submittingRequestIds = new(StringComparer.Ordinal);
+
+    private nint _capsuleHwnd;
+    private nint _prevForegroundHwnd;
+    private nint _mouseHook;
+    private nint _keyboardHook;
+    private bool _editingTextInput;
+    private bool _refreshPendingAfterEdit;
+    private bool _syncingSettings;
+    private bool _dialogOpen;
+    private bool _clearHistoryArmed;
+    private int _clearArmVersion;
+    private string _appliedThemeMode = string.Empty;
+    private string _appliedFontFamily = string.Empty;
+    private string _appliedLocale = string.Empty;
+    private int _toastVersion;
+    private string _activeTab = "all";
+    private ApprovalViewDto? _reviewTarget;
+    private ReviewChallengeDto? _reviewChallenge;
+    private long _lastToggleTickMs;
+
+    public QuickFlyoutWindow(DockStore store, HubPipeClient pipe)
+    {
+        InitializeComponent();
+        _store = store;
+        _pipe = pipe;
+        _mouseHookProc = OnLowLevelMouse;
+        _keyboardHookProc = OnLowLevelKeyboard;
+        _subclassWndProc = FlyoutWndProc;
+
+        SystemBackdrop = new DesktopAcrylicBackdrop();
+
+        _hwnd = WindowNative.GetWindowHandle(this);
+        _origWndProc = SetWindowLongPtrW(_hwnd, GWLP_WNDPROC, Marshal.GetFunctionPointerForDelegate(_subclassWndProc));
+
+        var windowId = Win32Interop.GetWindowIdFromWindow(_hwnd);
+        _appWindow = AppWindow.GetFromWindowId(windowId);
+        var iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "Traygent.ico");
+        if (File.Exists(iconPath)) _appWindow.SetIcon(iconPath);
+
+        if (_appWindow.Presenter is OverlappedPresenter presenter)
+        {
+            presenter.IsResizable = false;
+            presenter.IsMaximizable = false;
+            presenter.IsMinimizable = false;
+            presenter.IsAlwaysOnTop = true;
+            presenter.SetBorderAndTitleBar(true, false);
+        }
+        _appWindow.IsShownInSwitchers = false;
+        _appWindow.Hide();
+
+        Activated += OnWindowActivated;
+        Closed += (_, _) =>
+        {
+            UninstallFlyoutInputHooks();
+            Win32Shell.SetTaskbarOwner(_hwnd, attach: false);
+        };
+        _store.StateChanged += RefreshUi;
+        _store.AutoMarkReadRequested += () => _ = MarkResultsReadOnHubAsync();
+        _store.AgentAutoMarkReadRequested += agent => _ = MarkAgentResultsReadOnHubAsync(agent);
+        ApplyThemeAndFont();
+        ApplyLocalization(force: true);
+    }
+
+    public void ApplyLocalization(bool force = false)
+    {
+        var locale = Loc.ActiveLocale;
+        if (!force && _appliedLocale == locale) return;
+        _appliedLocale = locale;
+
+        ToolTipService.SetToolTip(SoundPanelToggle, Loc.T("tooltip.sound"));
+        ToolTipService.SetToolTip(DndToggle, Loc.T("tooltip.dnd"));
+        ToolTipService.SetToolTip(PrivacyToggle, Loc.T("tooltip.privacy"));
+        ToolTipService.SetToolTip(SettingsButton, Loc.T("tooltip.settings"));
+        ToolTipService.SetToolTip(SoundPreviewBtn, Loc.T("tooltip.preview_sound"));
+        ToolTipService.SetToolTip(SettingsSoundPreviewBtn, Loc.T("tooltip.preview_sound"));
+        ToolTipService.SetToolTip(ExportHistoryBtn, Loc.T("tooltip.export_history"));
+        ToolTipService.SetToolTip(ClearHistoryBtn, Loc.T("tooltip.clear_history"));
+        ToolTipService.SetToolTip(RefreshAgentsBtn, Loc.T("tooltip.refresh_agents"));
+
+        SoundEnableCheck.Content = Loc.T("sound.label");
+        SoundPreviewLabel.Text = Loc.T("sound.preview");
+        FooterHistoryLabel.Text = Loc.T("footer.history");
+
+        ReviewBackLabel.Text = Loc.T("common.back");
+        ReviewHeaderLabel.Text = Loc.T("review.header");
+        ReviewRiskBadgeLabel.Text = Loc.T("badge.high_risk_full");
+        ReviewSummaryHeader.Text = Loc.T("review.summary_label");
+        ReviewRisksHeader.Text = Loc.T("review.risks_label");
+        ReviewPathsHeader.Text = Loc.T("review.paths_label");
+        ReviewAckCheck.Content = Loc.T("review.ack_checkbox");
+        ReviewCancelBtn.Content = Loc.T("common.cancel");
+        ConfirmHighRiskBtn.Content = Loc.T("review.confirm_btn");
+
+        HistoryBackLabel.Text = Loc.T("common.back");
+        HistoryHeaderLabel.Text = Loc.T("history.header");
+        ExportHistoryLabel.Text = Loc.T("history.export");
+        if (!_clearHistoryArmed) ClearHistoryText.Text = Loc.T("history.clear");
+
+        SettingsHeaderLabel.Text = Loc.T("settings.header");
+        SettingsBackLabel.Text = Loc.T("common.back");
+        SettingsAppearanceTitle.Text = Loc.T("settings.section_appearance");
+        SettingsThemeLabel.Text = Loc.T("settings.theme_label");
+        SettingsLanguageLabel.Text = Loc.T("settings.language_label");
+        SettingsFontLabel.Text = Loc.T("settings.font_label");
+        ChangeCustomFontLabel.Text = Loc.T("settings.font_change");
+        SettingsNotificationsTitle.Text = Loc.T("settings.section_notifications");
+        SettingsSoundCheck.Content = Loc.T("sound.action_label");
+        SettingsAlertControlTitle.Text = Loc.T("settings.alert_control_title");
+        SettingsAlertControlSub.Text = Loc.T("settings.alert_control_sub");
+        SettingsDndTitle.Text = Loc.T("settings.dnd_title");
+        SettingsDndSub.Text = Loc.T("settings.dnd_sub");
+        SettingsPrivacyTitle.Text = Loc.T("settings.privacy_title");
+        SettingsPrivacySub.Text = Loc.T("settings.privacy_sub");
+        SettingsGeneralTitle.Text = Loc.T("settings.section_general");
+        SettingsAutoStartTitle.Text = Loc.T("settings.autostart_title");
+        SettingsAutoStartSub.Text = Loc.T("settings.autostart_sub");
+        SettingsOpenRuntimeLabel.Text = Loc.T("settings.open_runtime");
+        SettingsAgentsTitle.Text = Loc.T("settings.section_agents");
+        RefreshAgentsLabel.Text = Loc.T("common.refresh");
+        SettingsFooterTip.Text = Loc.T("settings.footer_tip");
+
+        AlertHeaderLabel.Text = Loc.T("alert.header");
+        AlertBackLabel.Text = Loc.T("common.back");
+        AlertDescLabel.Text = Loc.T("alert.desc");
+        AlertAllOnLabel.Text = Loc.T("alert.preset_all_on");
+        AlertActionOnlyLabel.Text = Loc.T("alert.preset_action_sound");
+
+        ApplyComponentsLocalization();
+    }
+
+    public void ApplyThemeAndFont()
+    {
+        if (_appliedThemeMode != _store.ThemeMode)
+        {
+            _appliedThemeMode = _store.ThemeMode;
+            ThemeHost.RequestedTheme = _store.ThemeMode switch
+            {
+                "dark" => ElementTheme.Dark,
+                "light" => ElementTheme.Light,
+                _ => ElementTheme.Default
+            };
+            Win32Shell.SetWindowImmersiveDarkMode(_hwnd, _store.ResolveIsDarkFlyout());
+        }
+
+        var fontName = _store.ResolveFontFamilyName();
+        if (_appliedFontFamily != fontName)
+        {
+            _appliedFontFamily = fontName;
+            var font = new FontFamily(fontName);
+            ThemeHost.FontFamily = font;
+            Application.Current.Resources["ContentControlThemeFontFamily"] = font;
+        }
+    }
+
+    private void ShowToast(string message)
+    {
+        if (string.IsNullOrWhiteSpace(message))
+        {
+            ToastBanner.Text = string.Empty;
+            ToastOverlay.Visibility = Visibility.Collapsed;
+            return;
+        }
+        ToastBanner.Text = message;
+        ToastOverlay.Visibility = Visibility.Visible;
+        var ver = ++_toastVersion;
+        _ = Task.Delay(3800).ContinueWith(_ =>
+        {
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (_toastVersion == ver)
+                {
+                    ToastBanner.Text = string.Empty;
+                    ToastOverlay.Visibility = Visibility.Collapsed;
+                }
+            });
+        });
+    }
+
+    public void SetCapsuleHwnd(nint capsuleHwnd) => _capsuleHwnd = capsuleHwnd;
+
+    private nint FlyoutWndProc(nint hwnd, uint msg, nint wParam, nint lParam)
+    {
+        return CallWindowProcW(_origWndProc, hwnd, msg, wParam, lParam);
+    }
+
+    private void EnterTextInputMode()
+    {
+        if (!_editingTextInput)
+        {
+            _editingTextInput = true;
+            _store.IsEditingTextInput = true;
+        }
+        _ = Win32Shell.TrySetForeground(_hwnd);
+    }
+
+    private void ExitTextInputMode(bool restoreTaskbarHold)
+    {
+        if (_editingTextInput)
+        {
+            _editingTextInput = false;
+            _store.IsEditingTextInput = false;
+            if (_refreshPendingAfterEdit)
+            {
+                _refreshPendingAfterEdit = false;
+                RefreshUi();
+            }
+        }
+    }
+
+    public void ToggleNearAnchor(int anchorX, int anchorY, int anchorW, int anchorH, double scale)
+    {
+        _lastToggleTickMs = Environment.TickCount64;
+        if (_store.FlyoutVisible)
+        {
+            HideFlyout(restorePreviousForeground: true);
+        }
+        else
+        {
+            ShowNearAnchor(anchorX, anchorY, anchorW, anchorH, scale);
+        }
+    }
+
+    public void ShowNearAnchor(int anchorX, int anchorY, int anchorW, int anchorH, double scale)
+    {
+        var curFg = Win32Shell.GetCurrentForegroundWindow();
+        if (curFg != 0 && curFg != _hwnd && curFg != _capsuleHwnd && !Win32Shell.IsTaskbarWindow(curFg))
+        {
+            _prevForegroundHwnd = curFg;
+        }
+
+        var s = scale > 0 ? scale : 1.0;
+        var widthPx = (int)Math.Round(408 * s);
+        var heightPx = (int)Math.Round(568 * s);
+        var gapPx = (int)Math.Round(8 * s);
+
+        // Anchor consistently above the expanded taskbar height even if clicked mid-glide.
+        var effectiveAnchorY = anchorY;
+        var env = Win32Shell.QueryTaskbarPlacement();
+        if (env.Found && env.Height > 0)
+        {
+            var expandedTaskbarTop = env.MonitorBottom - env.Height;
+            var expandedCapsuleY = expandedTaskbarTop + Math.Max(0, (env.Height - anchorH) / 2);
+            effectiveAnchorY = Math.Min(anchorY, expandedCapsuleY);
+        }
+
+        var left = Math.Max((int)Math.Round(12 * s), anchorX);
+        var top = Math.Max((int)Math.Round(12 * s), effectiveAnchorY - heightPx - gapPx);
+
+        _appWindow.MoveAndResize(new RectInt32(left, top, widthPx, heightPx));
+        _store.FlyoutVisible = true;
+        _store.ClearFlashesOnView();
+        ShowMainSubView();
+        RefreshUi();
+
+        if (env.AutoHide && !env.IsVisibleOnScreen)
+        {
+            _ = Win32Shell.HoldTaskbarOpen();
+        }
+        // Attach direct GW_OWNER = Shell_TrayWnd BEFORE showing active so Windows 11 keeps
+        // the auto-hide taskbar expanded while the flyout stays steadily active (no shadow flicker,
+        // no Shell_TrayWnd focus ping-pong, and zero TranslucentTB / capsule flicker).
+        Win32Shell.SetTaskbarOwner(_hwnd, attach: true);
+        _appWindow.Show(true);
+        _ = Win32Shell.TrySetForeground(_hwnd);
+        InstallFlyoutInputHooks();
+
+        // Displaying completed/error results in the flyout automatically marks them as read
+        // (pending approval cards remain untouched until explicitly decided).
+        if (_store.HasUnreadResults())
+        {
+            _store.MarkLocalResultsRead();
+            _ = MarkResultsReadOnHubAsync();
+        }
+    }
+
+    public void ShowSettingsNearAnchor(int anchorX, int anchorY, int anchorW, int anchorH, double scale)
+    {
+        if (!_store.FlyoutVisible)
+        {
+            ShowNearAnchor(anchorX, anchorY, anchorW, anchorH, scale);
+        }
+        ShowSettingsSubView();
+    }
+
+    private async Task MarkResultsReadOnHubAsync()
+    {
+        if (!string.IsNullOrEmpty(_store.HubEpoch) && _store.HubEpoch != "demo-epoch")
+        {
+            await _pipe.MarkReadAsync(_store.HubEpoch);
+        }
+    }
+
+    private async Task MarkAgentResultsReadOnHubAsync(string agentKey)
+    {
+        if (!string.IsNullOrEmpty(_store.HubEpoch) && _store.HubEpoch != "demo-epoch")
+        {
+            await _pipe.MarkReadAsync(_store.HubEpoch, agent: agentKey);
+        }
+    }
+
+    public void HideFlyout(bool restorePreviousForeground = false)
+    {
+        ExitTextInputMode(restoreTaskbarHold: false);
+        UninstallFlyoutInputHooks();
+        _store.FlyoutVisible = false;
+        _store.SetListFrozen(false);
+        _reviewTarget = null;
+        _reviewChallenge = null;
+        _appWindow.Hide();
+        Win32Shell.SetTaskbarOwner(_hwnd, attach: false);
+
+        if (restorePreviousForeground && _prevForegroundHwnd != 0)
+        {
+            var prev = _prevForegroundHwnd;
+            _prevForegroundHwnd = 0;
+            _ = Win32Shell.TrySetForeground(prev);
+        }
+    }
+
+    private void InstallFlyoutInputHooks()
+    {
+        var hMod = GetModuleHandleW(null);
+        if (_mouseHook == 0)
+        {
+            _mouseHook = SetWindowsHookExW(WH_MOUSE_LL, _mouseHookProc, hMod, 0);
+        }
+        if (_keyboardHook == 0)
+        {
+            _keyboardHook = SetWindowsHookExKeyboardW(WH_KEYBOARD_LL, _keyboardHookProc, hMod, 0);
+        }
+    }
+
+    private void UninstallFlyoutInputHooks()
+    {
+        if (_mouseHook != 0)
+        {
+            _ = UnhookWindowsHookEx(_mouseHook);
+            _mouseHook = 0;
+        }
+        if (_keyboardHook != 0)
+        {
+            _ = UnhookWindowsHookEx(_keyboardHook);
+            _keyboardHook = 0;
+        }
+    }
+
+    private nint OnLowLevelMouse(int nCode, nint wParam, nint lParam)
+    {
+        if (nCode >= 0 && _store.FlyoutVisible && !_dialogOpen)
+        {
+            var msg = (int)wParam;
+            if (msg is WM_LBUTTONDOWN or WM_RBUTTONDOWN or WM_MBUTTONDOWN)
+            {
+                var info = Marshal.PtrToStructure<MSLLHOOKSTRUCT>(lParam);
+                var pt = info.pt;
+                if (!IsPointInWindow(_hwnd, pt) && !IsPointInWindow(_capsuleHwnd, pt))
+                {
+                    DispatcherQueue.TryEnqueue(() => HideFlyout());
+                }
+            }
+        }
+        return CallNextHookEx(_mouseHook, nCode, wParam, lParam);
+    }
+
+    private nint OnLowLevelKeyboard(int nCode, nint wParam, nint lParam)
+    {
+        if (nCode >= 0 && _store.FlyoutVisible && !_editingTextInput && (int)wParam == WM_KEYDOWN)
+        {
+            var vk = Marshal.ReadInt32(lParam);
+            if (vk == VK_ESCAPE)
+            {
+                DispatcherQueue.TryEnqueue(HandleEscapePressed);
+            }
+        }
+        return CallNextHookEx(_keyboardHook, nCode, wParam, lParam);
+    }
+
+    private void HandleEscapePressed()
+    {
+        if (!_store.FlyoutVisible) return;
+        if (ComponentsView.Visibility == Visibility.Visible)
+        {
+            if (_componentsReturnToMain) ShowMainSubView();
+            else ShowSettingsSubView();
+        }
+        else if (AlertSettingsView.Visibility == Visibility.Visible)
+        {
+            ShowSettingsSubView();
+        }
+        else if (ReviewView.Visibility == Visibility.Visible
+            || HistoryView.Visibility == Visibility.Visible
+            || SettingsView.Visibility == Visibility.Visible)
+        {
+            ShowMainSubView();
+        }
+        else
+        {
+            HideFlyout(restorePreviousForeground: true);
+        }
+    }
+
+    private static bool IsPointInWindow(nint hwnd, Win32Shell.POINT pt)
+    {
+        if (hwnd == 0 || !Win32Shell.TryGetWindowRectFast(hwnd, out var rc)) return false;
+        return pt.X >= rc.Left && pt.X <= rc.Right && pt.Y >= rc.Top && pt.Y <= rc.Bottom;
+    }
+
+    private void OnWindowActivated(object sender, WindowActivatedEventArgs args)
+    {
+        if (!_store.FlyoutVisible || _dialogOpen) return;
+
+        if (args.WindowActivationState != WindowActivationState.Deactivated)
+        {
+            // Keep the flyout steadily active (owned by Shell_TrayWnd): never hand foreground
+            // back to Shell_TrayWnd on clicks, eliminating shadow-depth shifts and capsule flicker.
+            return;
+        }
+
+        if (Environment.TickCount64 - _lastToggleTickMs > 200)
+        {
+            var fg = Win32Shell.GetCurrentForegroundWindow();
+            if (fg != 0 && fg != _hwnd && fg != _capsuleHwnd && !Win32Shell.IsTaskbarWindow(fg))
+            {
+                HideFlyout();
+            }
+        }
+    }
+
+    private void RootGrid_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == VirtualKey.Escape)
+        {
+            HandleEscapePressed();
+            e.Handled = true;
+        }
+    }
+
+    public void RefreshUi()
+    {
+        ApplyThemeAndFont();
+        ApplyLocalization();
+        // Zero XAML tree churn while the flyout window is hidden; ShowNearAnchor always refreshes on open.
+        if (!_store.FlyoutVisible) return;
+        DndToggle.IsChecked = _store.DoNotDisturb;
+        PrivacyToggle.IsChecked = _store.PrivacyMode;
+        SoundEnableCheck.IsChecked = _store.SoundEnabled;
+        if (Math.Abs(SoundVolumeSlider.Value - _store.SoundVolumePercent) > 0.5)
+        {
+            SoundVolumeSlider.Value = _store.SoundVolumePercent;
+        }
+        SoundVolumeText.Text = $"{_store.SoundVolumePercent}%";
+        SoundToggleIcon.Glyph = _store.SoundEnabled && _store.SoundVolumePercent > 0 ? "\uE767" : "\uE74F";
+        PrivacyToggleIcon.Glyph = _store.PrivacyMode ? "\uED1A" : "\uE7B3";
+
+        StatusText.Text = _store.IsConnected ? Loc.T("status.online") : Loc.T("status.offline");
+        StatusDot.Fill = new SolidColorBrush(_store.IsConnected
+            ? Windows.UI.Color.FromArgb(255, 81, 213, 148)
+            : Windows.UI.Color.FromArgb(255, 255, 160, 67));
+        StatusPill.Background = new SolidColorBrush(_store.IsConnected
+            ? Windows.UI.Color.FromArgb(32, 81, 213, 148)
+            : Windows.UI.Color.FromArgb(36, 255, 160, 67));
+
+        var approvals = _store.Approvals;
+        var sessions = _store.Sessions;
+        var waitingSessions = sessions.Where(s => s.State == "waiting" && s.PendingCount == 0).ToList();
+        var results = sessions.Where(s => s.State != "waiting" && (s.UnreadCompleted > 0 || s.UnreadErrors > 0 || s.State is "idle" or "error")).ToList();
+        var running = sessions.Where(s => s.State == "running").ToList();
+
+        var totalAll = approvals.Count + sessions.Count;
+        TabAll.Content = BuildCenteredTabLabel(totalAll > 0 ? $"{Loc.T("tab.all")} {totalAll}" : Loc.T("tab.all"));
+        TabPending.Content = BuildCenteredTabLabel(_store.TotalPendingCount > 0 ? $"{Loc.T("tab.pending")} {_store.TotalPendingCount}" : Loc.T("tab.pending"));
+        TabResults.Content = BuildCenteredTabLabel(results.Count > 0 ? $"{Loc.T("tab.results")} {results.Count}" : Loc.T("tab.results"));
+        TabRunning.Content = BuildCenteredTabLabel(running.Count > 0 ? $"{Loc.T("tab.running")} {running.Count}" : Loc.T("tab.running"));
+        UpdateActiveTabStyles();
+
+        // Prune stale question drafts for already-resolved requests.
+        if (_questionDrafts.Count > 0)
+        {
+            var activeIds = approvals.Select(a => a.RequestId).ToHashSet();
+            foreach (var stale in _questionDrafts.Keys.Where(k => !activeIds.Contains(k)).ToList())
+            {
+                _questionDrafts.Remove(stale);
+            }
+        }
+
+        if (_editingTextInput)
+        {
+            _refreshPendingAfterEdit = true;
+            return;
+        }
+
+        if (_store.QueuedCount > 0)
+        {
+            QueuedBanner.Content = Loc.F("queued.banner", _store.QueuedCount);
+            QueuedBanner.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            QueuedBanner.Visibility = Visibility.Collapsed;
+        }
+
+        CardsPanel.Children.Clear();
+
+        if (_activeTab is "all" or "pending")
+        {
+            foreach (var ap in approvals)
+            {
+                CardsPanel.Children.Add(ap.Category == "question"
+                    ? BuildQuestionCard(ap)
+                    : BuildApprovalCard(ap));
+            }
+            foreach (var ws in waitingSessions)
+            {
+                CardsPanel.Children.Add(BuildSessionCard(ws));
+            }
+        }
+
+        if (_activeTab is "all" or "results")
+        {
+            foreach (var s in results)
+            {
+                CardsPanel.Children.Add(BuildSessionCard(s));
+            }
+        }
+
+        if (_activeTab is "all" or "running")
+        {
+            foreach (var s in running)
+            {
+                CardsPanel.Children.Add(BuildSessionCard(s));
+            }
+        }
+
+        if (CardsPanel.Children.Count == 0)
+        {
+            CardsPanel.Children.Add(BuildEmptyState());
+        }
+
+        if (SettingsView.Visibility == Visibility.Visible)
+        {
+            RefreshSettingsView();
+        }
+    }
+
+    private void UpdateActiveTabStyles()
+    {
+        var activeStyle = (Style)Application.Current.Resources["SegmentedTabActiveStyle"];
+        var normalStyle = (Style)Application.Current.Resources["SegmentedTabStyle"];
+        TabAll.Style = _activeTab == "all" ? activeStyle : normalStyle;
+        TabPending.Style = _activeTab == "pending" ? activeStyle : normalStyle;
+        TabResults.Style = _activeTab == "results" ? activeStyle : normalStyle;
+        TabRunning.Style = _activeTab == "running" ? activeStyle : normalStyle;
+    }
+
+    private UIElement BuildEmptyState()
+    {
+        var iconCircle = new Border
+        {
+            Width = 44,
+            Height = 44,
+            CornerRadius = new CornerRadius(22),
+            Background = (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"],
+            BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
+            BorderThickness = new Thickness(1),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Child = new FontIcon
+            {
+                Glyph = _store.IsConnected ? "\uE73E" : "\uE946",
+                FontSize = 18,
+                Foreground = new SolidColorBrush(_store.IsConnected
+                    ? Windows.UI.Color.FromArgb(255, 81, 213, 148)
+                    : Windows.UI.Color.FromArgb(255, 255, 160, 67)),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            }
+        };
+
+        if (ComponentRegistry.Agents.Count == 0)
+        {
+            var accentStyle = Application.Current.Resources.TryGetValue("AccentButtonStyle", out var accObj) ? accObj as Style : null;
+            var ctaBtn = new Button
+            {
+                Style = accentStyle,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(0, 6, 0, 0),
+                Padding = new Thickness(16, 7, 16, 7),
+                CornerRadius = new CornerRadius(6),
+                Content = new TextBlock
+                {
+                    Text = Loc.T("onboarding.cta"),
+                    FontSize = 12.5,
+                    TextLineBounds = TextLineBounds.Tight
+                }
+            };
+            ctaBtn.Click += (_, _) => ShowComponentsSubView(returnToMain: true, initialKind: "agent-adapter");
+
+            return new StackPanel
+            {
+                Spacing = 8,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(16, 56, 16, 16),
+                Children =
+                {
+                    iconCircle,
+                    new TextBlock
+                    {
+                        Text = Loc.T("onboarding.title"),
+                        FontSize = 14.5,
+                        FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                        HorizontalAlignment = HorizontalAlignment.Center
+                    },
+                    new TextBlock
+                    {
+                        Text = Loc.T("onboarding.sub"),
+                        FontSize = 12,
+                        TextAlignment = TextAlignment.Center,
+                        TextWrapping = TextWrapping.Wrap,
+                        Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+                    },
+                    ctaBtn
+                }
+            };
+        }
+
+        var title = _store.IsConnected
+            ? (_activeTab == "pending" ? Loc.T("empty.pending_title") : Loc.T("empty.ready_title"))
+            : Loc.T("empty.connecting_title");
+        var sub = _store.IsConnected
+            ? Loc.T("empty.ready_sub")
+            : Loc.T("empty.connecting_sub");
+
+        return new StackPanel
+        {
+            Spacing = 8,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(16, 68, 16, 16),
+            Children =
+            {
+                iconCircle,
+                new TextBlock
+                {
+                    Text = title,
+                    FontSize = 14,
+                    FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                    HorizontalAlignment = HorizontalAlignment.Center
+                },
+                new TextBlock
+                {
+                    Text = sub,
+                    FontSize = 12,
+                    TextAlignment = TextAlignment.Center,
+                    TextWrapping = TextWrapping.Wrap,
+                    Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+                }
+            }
+        };
+    }
+
+    private static Border WrapFluentCard(UIElement inner, Windows.UI.Color? accentBarColor, bool elevatedTint = false)
+    {
+        var grid = new Grid();
+        if (accentBarColor is { } barColor)
+        {
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            var bar = new Border
+            {
+                Width = 3,
+                CornerRadius = new CornerRadius(2),
+                Background = new SolidColorBrush(barColor),
+                Margin = new Thickness(0, 2, 10, 2)
+            };
+            grid.Children.Add(bar);
+            Grid.SetColumn((FrameworkElement)inner, 1);
+            grid.Children.Add(inner);
+        }
+        else
+        {
+            grid.Children.Add(inner);
+        }
+
+        return new Border
+        {
+            CornerRadius = new CornerRadius(10),
+            BorderThickness = new Thickness(1),
+            BorderBrush = elevatedTint && accentBarColor is { } c
+                ? new SolidColorBrush(Windows.UI.Color.FromArgb(90, c.R, c.G, c.B))
+                : (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
+            Background = (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"],
+            Padding = new Thickness(12, 11, 12, 11),
+            Child = grid
+        };
+    }
+
+    private static TextBlock BuildCenteredTabLabel(string text) => new()
+    {
+        Text = text,
+        TextLineBounds = TextLineBounds.Tight,
+        VerticalAlignment = VerticalAlignment.Center,
+        HorizontalAlignment = HorizontalAlignment.Center
+    };
+
+    private static Border BuildStatusBadge(string text, Windows.UI.Color color)
+    {
+        return new Border
+        {
+            CornerRadius = new CornerRadius(9),
+            Padding = new Thickness(7, 4, 7, 4),
+            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(34, color.R, color.G, color.B)),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = new TextBlock
+            {
+                Text = text,
+                FontSize = 10.5,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                TextLineBounds = TextLineBounds.Tight,
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Foreground = new SolidColorBrush(color)
+            }
+        };
+    }
+
+    private static Windows.UI.Color AgentBrandColor(string agentKey)
+        => ComponentRegistry.GetAgentBrandColor(agentKey);
+
+    private static Button BuildJumpIconButton(string tooltip)
+    {
+        var btn = new Button
+        {
+            Style = (Style)Application.Current.Resources["SubtleIconButtonStyle"],
+            Width = 28,
+            Height = 28,
+            Padding = new Thickness(0),
+            VerticalAlignment = VerticalAlignment.Top,
+            Content = new FontIcon
+            {
+                Glyph = "\uE8A7",
+                FontSize = 12,
+                Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+            }
+        };
+        ToolTipService.SetToolTip(btn, tooltip);
+        return btn;
+    }
+
+    private UIElement BuildQuestionCard(ApprovalViewDto ap)
+    {
+        var accent = Windows.UI.Color.FromArgb(255, 246, 187, 82);
+        var stack = new StackPanel { Spacing = 9 };
+
+        // Header row
+        var head = new Grid { ColumnSpacing = 6 };
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var project = _store.PrivacyMode ? Loc.T("card.private_session") : (ap.Display.ProjectLabel ?? ap.SessionId);
+        var headerText = new StackPanel { Spacing = 2 };
+        headerText.Children.Add(new TextBlock
+        {
+            Text = project,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            FontSize = 13.5,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        });
+        var shortSid = ap.SessionId.Length > 8 ? ap.SessionId[..8] : ap.SessionId;
+        var metaRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5 };
+        metaRow.Children.Add(new Microsoft.UI.Xaml.Shapes.Ellipse
+        {
+            Width = 6,
+            Height = 6,
+            Fill = new SolidColorBrush(AgentBrandColor(ap.Agent)),
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        metaRow.Children.Add(new TextBlock
+        {
+            Text = $"{AgentDisplayName(ap.Agent)} · #{shortSid}",
+            FontSize = 11,
+            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+        });
+        headerText.Children.Add(metaRow);
+        head.Children.Add(headerText);
+
+        var badge = BuildStatusBadge(Loc.T("badge.question"), accent);
+        Grid.SetColumn(badge, 1);
+        head.Children.Add(badge);
+
+        var focusBtn = BuildJumpIconButton(Loc.F("tooltip.jump_question", AgentDisplayName(ap.Agent)));
+        focusBtn.Click += async (_, _) => await DelegateQuestionToAppAsync(ap);
+        Grid.SetColumn(focusBtn, 2);
+        head.Children.Add(focusBtn);
+        stack.Children.Add(head);
+
+        if (_store.PrivacyMode)
+        {
+            stack.Children.Add(new TextBlock
+            {
+                Text = Loc.T("card.privacy_question_hint"),
+                FontSize = 12,
+                TextWrapping = TextWrapping.Wrap,
+                Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+            });
+            return WrapFluentCard(stack, accent);
+        }
+
+        if (!_questionDrafts.TryGetValue(ap.RequestId, out var draft))
+        {
+            draft = new QuestionDraft();
+            _questionDrafts[ap.RequestId] = draft;
+        }
+
+        var questions = ap.Display.Questions.Count > 0
+            ? ap.Display.Questions
+            : [new QuestionItemDto { Question = ap.Display.Summary, Options = [], IsMultiSelect = false }];
+
+        for (var qi = 0; qi < questions.Count; qi++)
+        {
+            var qIdx = qi;
+            var q = questions[qi];
+            if (!draft.SelectedOptions.TryGetValue(qIdx, out var selectedSet))
+            {
+                selectedSet = new HashSet<string>();
+                draft.SelectedOptions[qIdx] = selectedSet;
+            }
+
+            var qPanel = new StackPanel
+            {
+                Spacing = 6,
+                Background = (Brush)Application.Current.Resources["CardBackgroundFillColorSecondaryBrush"],
+                BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(10, 9, 10, 9)
+            };
+
+            var qPrefix = questions.Count > 1 ? $"Q{qIdx + 1}. " : "";
+            var modeTag = q.IsMultiSelect ? Loc.T("card.multi_select_tag") : "";
+            qPanel.Children.Add(new TextBlock
+            {
+                Text = $"{qPrefix}{q.Question}{modeTag}",
+                FontSize = 12.5,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                TextWrapping = TextWrapping.Wrap
+            });
+
+            if (q.Options.Count > 0)
+            {
+                var optStack = new StackPanel { Spacing = 3 };
+                foreach (var opt in q.Options)
+                {
+                    var optVal = opt;
+                    if (q.IsMultiSelect)
+                    {
+                        var cb = new CheckBox
+                        {
+                            Content = new TextBlock { Text = optVal, TextWrapping = TextWrapping.Wrap, FontSize = 12 },
+                            IsChecked = selectedSet.Contains(optVal),
+                            MinHeight = 28
+                        };
+                        cb.Checked += (_, _) => selectedSet.Add(optVal);
+                        cb.Unchecked += (_, _) => selectedSet.Remove(optVal);
+                        optStack.Children.Add(cb);
+                    }
+                    else
+                    {
+                        var rb = new RadioButton
+                        {
+                            GroupName = $"{ap.RequestId}_q{qIdx}",
+                            Content = new TextBlock { Text = optVal, TextWrapping = TextWrapping.Wrap, FontSize = 12 },
+                            IsChecked = selectedSet.Contains(optVal),
+                            MinHeight = 28
+                        };
+                        rb.Checked += (_, _) =>
+                        {
+                            selectedSet.Clear();
+                            selectedSet.Add(optVal);
+                        };
+                        optStack.Children.Add(rb);
+                    }
+                }
+                qPanel.Children.Add(optStack);
+            }
+
+            var customBox = new TextBox
+            {
+                PlaceholderText = q.Options.Count > 0 ? Loc.T("card.placeholder_with_options") : Loc.T("card.placeholder_free_text"),
+                FontSize = 12,
+                CornerRadius = new CornerRadius(6),
+                Text = draft.CustomTexts.TryGetValue(qIdx, out var existingText) ? existingText : string.Empty
+            };
+            customBox.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) =>
+            {
+                EnterTextInputMode();
+                customBox.Focus(FocusState.Programmatic);
+            }), handledEventsToo: true);
+            customBox.GotFocus += (_, _) => EnterTextInputMode();
+            customBox.LostFocus += (_, _) =>
+            {
+                // Defer exit to the next UI tick so clicking "提交回复" or another TextBox completes cleanly
+                // without tearing down the button or stealing focus mid-click.
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (!_store.FlyoutVisible) return;
+                    var focused = Content?.XamlRoot is not null
+                        ? FocusManager.GetFocusedElement(Content.XamlRoot)
+                        : null;
+                    if (focused is TextBox) return;
+                    ExitTextInputMode(restoreTaskbarHold: true);
+                });
+            };
+            customBox.TextChanged += (_, _) => draft.CustomTexts[qIdx] = customBox.Text;
+            customBox.KeyDown += async (_, e) =>
+            {
+                if (e.Key == VirtualKey.Enter)
+                {
+                    e.Handled = true;
+                    await SubmitQuestionReplyAsync(ap, questions, draft);
+                }
+                else if (e.Key == VirtualKey.Escape)
+                {
+                    e.Handled = true;
+                    ExitTextInputMode(restoreTaskbarHold: true);
+                }
+            };
+            qPanel.Children.Add(customBox);
+
+            stack.Children.Add(qPanel);
+        }
+
+        var actions = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Spacing = 8
+        };
+
+        var inAppBtn = new Button
+        {
+            Content = Loc.T("card.delegate_in_app"),
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(11, 5, 11, 5),
+            FontSize = 12
+        };
+        inAppBtn.Click += async (_, _) => await DelegateQuestionToAppAsync(ap);
+        actions.Children.Add(inAppBtn);
+
+        var submitBtn = new Button
+        {
+            Content = Loc.T("card.submit_reply"),
+            Style = (Style)Application.Current.Resources["AccentButtonStyle"],
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(14, 5, 14, 5),
+            FontSize = 12,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold
+        };
+        submitBtn.Click += async (_, _) => await SubmitQuestionReplyAsync(ap, questions, draft);
+        actions.Children.Add(submitBtn);
+
+        stack.Children.Add(actions);
+        return WrapFluentCard(stack, accent);
+    }
+
+    private async Task DelegateQuestionToAppAsync(ApprovalViewDto ap)
+    {
+        ExitTextInputMode(restoreTaskbarHold: false);
+        _questionDrafts.Remove(ap.RequestId);
+        await SubmitDecisionAsync(ap, "delegate");
+        var (focused, msg) = Win32Shell.FocusAgentWindow(ap.Agent, _store.PrivacyMode ? null : ap.Display.ProjectLabel, ap.SessionId);
+        if (focused)
+        {
+            _prevForegroundHwnd = 0;
+            HideFlyout();
+        }
+        else
+        {
+            ShowToast(msg);
+        }
+    }
+
+    private async Task SubmitQuestionReplyAsync(
+        ApprovalViewDto ap,
+        List<QuestionItemDto> questions,
+        QuestionDraft draft)
+    {
+        var lines = new List<string>();
+        var answeredAny = false;
+        for (var i = 0; i < questions.Count; i++)
+        {
+            var picks = draft.SelectedOptions.TryGetValue(i, out var set) ? set.ToList() : [];
+            var custom = draft.CustomTexts.TryGetValue(i, out var t) ? t.Trim() : string.Empty;
+            var parts = new List<string>();
+            if (picks.Count > 0) parts.Add(string.Join("；", picks));
+            if (!string.IsNullOrEmpty(custom)) parts.Add(custom);
+            if (parts.Count > 0)
+            {
+                answeredAny = true;
+                lines.Add($"Q{i + 1}: {questions[i].Question}");
+                lines.Add($"A{i + 1}: {string.Join(" | ", parts)}");
+            }
+        }
+
+        if (!answeredAny)
+        {
+            ShowToast(Loc.T("toast.select_or_type"));
+            return;
+        }
+
+        ExitTextInputMode(restoreTaskbarHold: true);
+        _questionDrafts.Remove(ap.RequestId);
+
+        string reply;
+        if (ap.Agent == "deepseek_harness")
+        {
+            var dshAnswers = new List<object>();
+            for (var i = 0; i < questions.Count; i++)
+            {
+                var picks = draft.SelectedOptions.TryGetValue(i, out var set) ? set.ToList() : [];
+                var custom = draft.CustomTexts.TryGetValue(i, out var t) ? t.Trim() : string.Empty;
+                dshAnswers.Add(new { index = i, selected = picks, custom });
+            }
+            reply = System.Text.Json.JsonSerializer.Serialize(new { dsh_answers = dshAnswers });
+        }
+        else
+        {
+            reply = "用户已在 Traygent 中直接完成选择与回复（请直接采纳以下答复继续执行，不要再次调用 ask_question 重复提问）：\n"
+                + string.Join("\n", lines);
+        }
+        await SubmitDecisionAsync(ap, "deny_once", customReason: reply);
+    }
+
+    private UIElement BuildApprovalCard(ApprovalViewDto ap)
+    {
+        var isHigh = ap.Risk.RequiresReview;
+        var accent = isHigh
+            ? Windows.UI.Color.FromArgb(255, 232, 90, 99)
+            : Windows.UI.Color.FromArgb(255, 246, 187, 82);
+
+        var stack = new StackPanel { Spacing = 8 };
+
+        // Header row: Agent + Project + Status Badge + Focus Window Button
+        var head = new Grid { ColumnSpacing = 6 };
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var project = _store.PrivacyMode ? Loc.T("card.private_session") : (ap.Display.ProjectLabel ?? ap.SessionId);
+        var headerText = new StackPanel { Spacing = 2 };
+        headerText.Children.Add(new TextBlock
+        {
+            Text = project,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            FontSize = 13.5,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        });
+        var shortSid = ap.SessionId.Length > 8 ? ap.SessionId[..8] : ap.SessionId;
+        var metaRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5 };
+        metaRow.Children.Add(new Microsoft.UI.Xaml.Shapes.Ellipse
+        {
+            Width = 6,
+            Height = 6,
+            Fill = new SolidColorBrush(AgentBrandColor(ap.Agent)),
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        metaRow.Children.Add(new TextBlock
+        {
+            Text = $"{AgentDisplayName(ap.Agent)} · #{shortSid}",
+            FontSize = 11,
+            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+        });
+        headerText.Children.Add(metaRow);
+        head.Children.Add(headerText);
+
+        var badge = BuildStatusBadge(isHigh ? Loc.T("badge.high_risk") : Loc.T("badge.pending"), accent);
+        Grid.SetColumn(badge, 1);
+        head.Children.Add(badge);
+
+        var focusBtn = BuildJumpIconButton(Loc.F("tooltip.jump_agent", AgentDisplayName(ap.Agent)));
+        focusBtn.Click += (_, _) =>
+        {
+            var (focused, msg) = Win32Shell.FocusAgentWindow(ap.Agent, _store.PrivacyMode ? null : ap.Display.ProjectLabel, ap.SessionId);
+            if (focused)
+            {
+                _prevForegroundHwnd = 0;
+                HideFlyout();
+            }
+            else
+            {
+                ShowToast(msg);
+            }
+        };
+        Grid.SetColumn(focusBtn, 2);
+        head.Children.Add(focusBtn);
+        stack.Children.Add(head);
+
+        if (_store.PrivacyMode)
+        {
+            stack.Children.Add(new TextBlock
+            {
+                Text = Loc.T("card.privacy_approval_hint"),
+                FontSize = 12,
+                TextWrapping = TextWrapping.Wrap,
+                Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+            });
+        }
+        else
+        {
+            stack.Children.Add(new TextBlock
+            {
+                Text = Loc.TranslateBackendText(ap.Display.Title),
+                FontSize = 12.5,
+                FontWeight = Microsoft.UI.Text.FontWeights.Medium,
+                TextWrapping = TextWrapping.Wrap
+            });
+
+            var cmdBox = new Grid
+            {
+                Background = (Brush)Application.Current.Resources["CardBackgroundFillColorSecondaryBrush"],
+                BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(9, 7, 5, 7),
+                ColumnSpacing = 6
+            };
+            cmdBox.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            cmdBox.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            cmdBox.Children.Add(new TextBlock
+            {
+                Text = ap.Display.Summary,
+                FontFamily = new FontFamily("Cascadia Mono, Consolas"),
+                FontSize = 11.5,
+                TextWrapping = TextWrapping.Wrap,
+                MaxLines = 3,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            var copyIcon = new FontIcon
+            {
+                Glyph = "\uE8C8",
+                FontSize = 12,
+                Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+            };
+            var copyBtn = new Button
+            {
+                Style = (Style)Application.Current.Resources["SubtleIconButtonStyle"],
+                Width = 26,
+                Height = 26,
+                Padding = new Thickness(0),
+                VerticalAlignment = VerticalAlignment.Top,
+                Content = copyIcon
+            };
+            ToolTipService.SetToolTip(copyBtn, Loc.T("tooltip.copy_cmd"));
+            copyBtn.Click += (_, _) =>
+            {
+                var pkg = new DataPackage();
+                pkg.SetText(ap.Display.Summary);
+                Clipboard.SetContent(pkg);
+                copyIcon.Glyph = "\uE73E";
+                ShowToast(Loc.T("toast.copied"));
+            };
+            Grid.SetColumn(copyBtn, 1);
+            cmdBox.Children.Add(copyBtn);
+            stack.Children.Add(cmdBox);
+
+            // Action buttons row
+            var actions = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                Spacing = 8
+            };
+
+            var denyBtn = new Button
+            {
+                Content = Loc.T("card.deny"),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(12, 5, 12, 5),
+                FontSize = 12
+            };
+            denyBtn.Click += async (_, _) => await SubmitDecisionAsync(ap, "deny_once");
+            actions.Children.Add(denyBtn);
+
+            if (isHigh)
+            {
+                // High-risk cards NEVER offer direct approve on the main list; force Hub two-phase review.
+                var reviewBtn = new Button
+                {
+                    Content = Loc.T("card.review_action"),
+                    Style = (Style)Application.Current.Resources["DangerSoftButtonStyle"],
+                    FontSize = 12
+                };
+                reviewBtn.Resources["ButtonBackgroundPointerOver"] = new SolidColorBrush(Windows.UI.Color.FromArgb(72, 235, 107, 116));
+                reviewBtn.Resources["ButtonBackgroundPressed"] = new SolidColorBrush(Windows.UI.Color.FromArgb(105, 209, 59, 69));
+                reviewBtn.Resources["ButtonForegroundPointerOver"] = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 255, 130, 138));
+                reviewBtn.Resources["ButtonForegroundPressed"] = new SolidColorBrush(Colors.White);
+                reviewBtn.Resources["ButtonBorderBrushPointerOver"] = new SolidColorBrush(Windows.UI.Color.FromArgb(155, 240, 120, 128));
+                reviewBtn.Resources["ButtonBorderBrushPressed"] = new SolidColorBrush(Windows.UI.Color.FromArgb(190, 224, 75, 85));
+                reviewBtn.Click += async (_, _) => await BeginHighRiskReviewAsync(ap);
+                actions.Children.Add(reviewBtn);
+            }
+            else if (ap.AllowedActions.Contains("approve_once"))
+            {
+                var allowText = ap.Display.ApproveMayRepromptNatively ? Loc.T("card.allow_continue") : Loc.T("card.allow_once");
+                var allowBtn = new Button
+                {
+                    Content = allowText,
+                    Style = (Style)Application.Current.Resources["AccentButtonStyle"],
+                    CornerRadius = new CornerRadius(6),
+                    Padding = new Thickness(14, 5, 14, 5),
+                    FontSize = 12,
+                    FontWeight = Microsoft.UI.Text.FontWeights.SemiBold
+                };
+                allowBtn.Click += async (_, _) => await SubmitDecisionAsync(ap, "approve_once");
+                actions.Children.Add(allowBtn);
+            }
+
+            stack.Children.Add(actions);
+        }
+
+        return WrapFluentCard(stack, accent, elevatedTint: isHigh);
+    }
+
+    private UIElement BuildSessionCard(SessionViewDto s)
+    {
+        var isWaiting = s.State == "waiting";
+        var isErr = s.State == "error" || s.UnreadErrors > 0;
+        var isDone = !isWaiting && (s.UnreadCompleted > 0 || s.State == "idle");
+        var statusColor = isWaiting
+            ? Windows.UI.Color.FromArgb(255, 246, 187, 82)
+            : isErr
+                ? Windows.UI.Color.FromArgb(255, 232, 90, 99)
+                : isDone
+                    ? Windows.UI.Color.FromArgb(255, 81, 213, 148)
+                    : Windows.UI.Color.FromArgb(255, 96, 180, 255);
+        var statusLabel = isWaiting
+            ? Loc.T("badge.waiting")
+            : isErr
+                ? Loc.T("badge.error")
+                : isDone
+                    ? Loc.T("badge.done")
+                    : Loc.T("badge.running");
+
+        var grid = new Grid { ColumnSpacing = 6 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var left = new StackPanel { Spacing = 3 };
+        var project = _store.PrivacyMode ? Loc.T("card.private_session") : (s.ProjectLabel ?? s.SessionId);
+        var titleRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        if (s.UnreadCompleted > 0 || s.UnreadErrors > 0)
+        {
+            titleRow.Children.Add(new Microsoft.UI.Xaml.Shapes.Ellipse
+            {
+                Width = 6,
+                Height = 6,
+                Fill = new SolidColorBrush(statusColor),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+        }
+        titleRow.Children.Add(new TextBlock
+        {
+            Text = project,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            FontSize = 13,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        });
+        left.Children.Add(titleRow);
+
+        var shortSid = s.SessionId.Length > 8 ? s.SessionId[..8] : s.SessionId;
+        var summaryText = string.IsNullOrWhiteSpace(s.LastActivitySummary)
+            ? statusLabel
+            : Loc.TranslateBackendText(s.LastActivitySummary);
+        var metaRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5 };
+        metaRow.Children.Add(new Microsoft.UI.Xaml.Shapes.Ellipse
+        {
+            Width = 6,
+            Height = 6,
+            Fill = new SolidColorBrush(AgentBrandColor(s.Agent)),
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        metaRow.Children.Add(new TextBlock
+        {
+            Text = $"{AgentDisplayName(s.Agent)} · #{shortSid} · {summaryText}",
+            FontSize = 11,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+        });
+        left.Children.Add(metaRow);
+        grid.Children.Add(left);
+
+        var badge = BuildStatusBadge(statusLabel, statusColor);
+        Grid.SetColumn(badge, 1);
+        grid.Children.Add(badge);
+
+        var focusBtn = BuildJumpIconButton(Loc.F("tooltip.switch_agent", AgentDisplayName(s.Agent)));
+        focusBtn.Click += (_, _) =>
+        {
+            var (focused, msg) = Win32Shell.FocusAgentWindow(s.Agent, _store.PrivacyMode ? null : s.ProjectLabel, s.SessionId);
+            if (focused)
+            {
+                _prevForegroundHwnd = 0;
+                HideFlyout();
+            }
+            else
+            {
+                ToastBanner.Text = msg;
+            }
+        };
+        Grid.SetColumn(focusBtn, 2);
+        grid.Children.Add(focusBtn);
+
+        return WrapFluentCard(grid, (isErr || isWaiting) ? statusColor : null);
+    }
+
+    private async Task BeginHighRiskReviewAsync(ApprovalViewDto ap)
+    {
+        var live = _store.TryGetApproval(ap.RequestId) ?? ap;
+        if (_store.HubEpoch == "demo-epoch")
+        {
+            _reviewTarget = live;
+            _reviewChallenge = new ReviewChallengeDto
+            {
+                HubEpoch = "demo-epoch",
+                RequestId = live.RequestId,
+                Revision = live.Revision + 1,
+                ReviewNonce = "demo-nonce",
+                RiskCodes = live.Risk.Codes,
+                ExpiresInMs = 45_000
+            };
+            ShowReviewSubView(live, _reviewChallenge);
+            return;
+        }
+
+        var (challenge, err) = await _pipe.BeginReviewAsync(_store.HubEpoch, live.RequestId, live.Revision);
+        if (challenge is null && string.Equals(err?.Code, "revision_mismatch", StringComparison.OrdinalIgnoreCase))
+        {
+            var refreshed = _store.TryGetApproval(live.RequestId);
+            if (refreshed is not null && refreshed.Revision != live.Revision)
+            {
+                live = refreshed;
+                (challenge, err) = await _pipe.BeginReviewAsync(_store.HubEpoch, live.RequestId, live.Revision);
+            }
+        }
+        if (challenge is null)
+        {
+            LogDecideError("review_begin", live, err);
+            if (IsTerminalError(err?.Code))
+            {
+                _store.RemoveStaleApproval(live.RequestId);
+            }
+            ShowToast(Loc.F("toast.review_failed", FormatErrorTag(err)));
+            return;
+        }
+        _reviewTarget = live;
+        _reviewChallenge = challenge;
+        ShowReviewSubView(live, challenge);
+    }
+
+    private void ShowReviewSubView(ApprovalViewDto ap, ReviewChallengeDto challenge)
+    {
+        ReviewTitle.Text = Loc.TranslateBackendText(ap.Display.Title);
+        ReviewMeta.Text = $"{AgentDisplayName(ap.Agent)} · {ap.Display.ProjectLabel ?? ap.SessionId}";
+        ReviewCommand.Text = ap.Display.Summary;
+        ReviewRiskChips.Children.Clear();
+        var riskRed = Windows.UI.Color.FromArgb(255, 232, 90, 99);
+        foreach (var code in challenge.RiskCodes)
+        {
+            ReviewRiskChips.Children.Add(BuildStatusBadge(FormatRiskCode(code), riskRed));
+        }
+        ReviewRisks.Text = string.Join("、", challenge.RiskCodes);
+
+        if (ap.Display.TargetPaths.Count > 0)
+        {
+            ReviewPaths.Text = string.Join("\n", ap.Display.TargetPaths);
+            ReviewPathsHeader.Visibility = Visibility.Visible;
+            ReviewPathsBox.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            ReviewPathsHeader.Visibility = Visibility.Collapsed;
+            ReviewPathsBox.Visibility = Visibility.Collapsed;
+        }
+
+        ReviewAckCheck.IsChecked = false;
+        ConfirmHighRiskBtn.IsEnabled = false;
+
+        MainView.Visibility = Visibility.Collapsed;
+        HistoryView.Visibility = Visibility.Collapsed;
+        SettingsView.Visibility = Visibility.Collapsed;
+        AlertSettingsView.Visibility = Visibility.Collapsed;
+        ComponentsView.Visibility = Visibility.Collapsed;
+        ReviewView.Visibility = Visibility.Visible;
+    }
+
+    private async Task SubmitDecisionAsync(
+        ApprovalViewDto ap,
+        string action,
+        string? reviewNonce = null,
+        ulong? overrideRevision = null,
+        List<string>? acknowledgedRisks = null,
+        string? customReason = null)
+    {
+        var live = _store.TryGetApproval(ap.RequestId) ?? ap;
+        if (!_submittingRequestIds.Add(live.RequestId))
+        {
+            return;
+        }
+
+        try
+        {
+            if (_store.HubEpoch == "demo-epoch")
+            {
+                _store.ApplyApprovalResolved(new ApprovalResolvedDto
+                {
+                    HubEpoch = "demo-epoch",
+                    RequestId = live.RequestId,
+                    Revision = live.Revision + 1,
+                    State = action == "deny_once" ? "denied" : (action == "delegate" ? "delegated" : "approved"),
+                    Delivery = "sent_to_hook",
+                    ReasonCode = "DEMO"
+                });
+                ShowToast(!string.IsNullOrEmpty(customReason)
+                    ? Loc.T("toast.demo_reply_sent")
+                    : (action == "deny_once" ? Loc.T("toast.demo_denied") : Loc.T("toast.demo_approved")));
+                ShowMainSubView();
+                return;
+            }
+
+            var revToSend = overrideRevision ?? live.Revision;
+            var (resolved, err) = await _pipe.DecideAsync(
+                _store.HubEpoch,
+                live.RequestId,
+                revToSend,
+                live.PolicyRevision,
+                action,
+                reviewNonce,
+                acknowledgedRisks,
+                customReason);
+
+            // Auto-recover once if high-risk review challenge expired while reading or revision advanced.
+            if (resolved is null && err is not null)
+            {
+                var isRetryableReview = !string.IsNullOrEmpty(reviewNonce)
+                    && (string.Equals(err.Code, "review_token_invalid", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(err.Code, "revision_mismatch", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(err.Code, "review_required", StringComparison.OrdinalIgnoreCase));
+                if (isRetryableReview)
+                {
+                    var latest = _store.TryGetApproval(live.RequestId) ?? live;
+                    var (freshChallenge, chErr) = await _pipe.BeginReviewAsync(_store.HubEpoch, latest.RequestId, latest.Revision);
+                    if (freshChallenge is not null)
+                    {
+                        _reviewChallenge = freshChallenge;
+                        (resolved, err) = await _pipe.DecideAsync(
+                            _store.HubEpoch,
+                            latest.RequestId,
+                            freshChallenge.Revision,
+                            latest.PolicyRevision,
+                            action,
+                            freshChallenge.ReviewNonce,
+                            freshChallenge.RiskCodes,
+                            customReason);
+                    }
+                    else if (chErr is not null)
+                    {
+                        err = chErr;
+                    }
+                }
+                else if (string.Equals(err.Code, "revision_mismatch", StringComparison.OrdinalIgnoreCase))
+                {
+                    var latest = _store.TryGetApproval(live.RequestId);
+                    if (latest is not null && latest.Revision != revToSend)
+                    {
+                        (resolved, err) = await _pipe.DecideAsync(
+                            _store.HubEpoch,
+                            latest.RequestId,
+                            latest.Revision,
+                            latest.PolicyRevision,
+                            action,
+                            reviewNonce,
+                            acknowledgedRisks,
+                            customReason);
+                    }
+                }
+            }
+
+            if (resolved is not null)
+            {
+                _store.ApplyApprovalResolved(resolved);
+                ShowToast(!string.IsNullOrEmpty(customReason)
+                    ? Loc.T("toast.reply_sent")
+                    : resolved.State switch
+                    {
+                        "approved" => Loc.T("toast.approved"),
+                        "delegated" => Loc.T("toast.delegated"),
+                        _ => Loc.T("toast.denied")
+                    });
+                ShowMainSubView();
+            }
+            else
+            {
+                LogDecideError($"decide:{action}", live, err);
+                if (IsTerminalError(err?.Code))
+                {
+                    _store.RemoveStaleApproval(live.RequestId);
+                    ShowMainSubView();
+                }
+                ShowToast(Loc.F("toast.submit_failed", FormatErrorTag(err)));
+            }
+        }
+        finally
+        {
+            _submittingRequestIds.Remove(live.RequestId);
+        }
+    }
+
+    private static bool IsTerminalError(string? code)
+        => string.Equals(code, "request_expired", StringComparison.OrdinalIgnoreCase)
+           || string.Equals(code, "already_resolved", StringComparison.OrdinalIgnoreCase)
+           || string.Equals(code, "request_not_found", StringComparison.OrdinalIgnoreCase);
+
+    private static string FormatErrorTag(ErrorDto? err)
+    {
+        if (err is null || string.IsNullOrWhiteSpace(err.Code)) return "ERROR";
+        return string.IsNullOrWhiteSpace(err.DetailCode) ? err.Code : $"{err.Code} ({err.DetailCode})";
+    }
+
+    private static void LogDecideError(string op, ApprovalViewDto ap, ErrorDto? err)
+    {
+        try
+        {
+            var dir = ComponentRegistry.ResolveDataRoot();
+            Directory.CreateDirectory(dir);
+            File.AppendAllText(
+                Path.Combine(dir, "ui-error.log"),
+                $"[{DateTime.Now:O}] {op} agent={ap.Agent} req={ap.RequestId} rev={ap.Revision} err={FormatErrorTag(err)}\n");
+        }
+        catch { }
+    }
+
+    private async void ConfirmHighRisk_Click(object sender, RoutedEventArgs e)
+    {
+        if (_reviewTarget is null || _reviewChallenge is null || ReviewAckCheck.IsChecked != true)
+            return;
+        await SubmitDecisionAsync(
+            _reviewTarget,
+            "approve_once",
+            _reviewChallenge.ReviewNonce,
+            _reviewChallenge.Revision,
+            _reviewChallenge.RiskCodes);
+    }
+
+    private void ReviewAckCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        ConfirmHighRiskBtn.IsEnabled = ReviewAckCheck.IsChecked == true;
+    }
+
+    private async void OpenHistory_Click(object sender, RoutedEventArgs e)
+    {
+        DisarmClearHistory();
+        MainView.Visibility = Visibility.Collapsed;
+        ReviewView.Visibility = Visibility.Collapsed;
+        SettingsView.Visibility = Visibility.Collapsed;
+        AlertSettingsView.Visibility = Visibility.Collapsed;
+        ComponentsView.Visibility = Visibility.Collapsed;
+        HistoryView.Visibility = Visibility.Visible;
+        HistoryScrollViewer.ChangeView(null, 0, null, disableAnimation: true);
+        await LoadHistoryListAsync();
+    }
+
+    private async Task LoadHistoryListAsync()
+    {
+        HistoryPanel.Children.Clear();
+
+        var records = await _pipe.QueryHistoryAsync(80);
+        if (records.Count == 0)
+        {
+            HistoryPanel.Children.Add(new TextBlock
+            {
+                Text = Loc.T("history.empty"),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(0, 48, 0, 0),
+                Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+            });
+            return;
+        }
+
+        foreach (var r in records)
+        {
+            var dt = DateTimeOffset.FromUnixTimeMilliseconds((long)r.TimestampUnixMs).ToLocalTime();
+            var (outLabel, outColor) = FormatOutcome(r.Outcome);
+            var row = new Grid { ColumnSpacing = 8 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var left = new StackPanel { Spacing = 3 };
+            var headRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            headRow.Children.Add(new TextBlock
+            {
+                Text = $"{dt:HH:mm:ss}",
+                FontFamily = new FontFamily("Cascadia Mono, Consolas"),
+                FontSize = 11.5,
+                Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            headRow.Children.Add(new Microsoft.UI.Xaml.Shapes.Ellipse
+            {
+                Width = 6,
+                Height = 6,
+                Fill = new SolidColorBrush(AgentBrandColor(r.Agent)),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            headRow.Children.Add(new TextBlock
+            {
+                Text = AgentDisplayName(r.Agent),
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                FontSize = 12.5,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            left.Children.Add(headRow);
+            left.Children.Add(new TextBlock
+            {
+                Text = Loc.F("history.meta_fmt", r.ProjectLabel ?? r.SessionTag, r.RiskLevel, r.ReasonCode),
+                FontSize = 11,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+            });
+            row.Children.Add(left);
+
+            var outBadge = BuildStatusBadge(outLabel, outColor);
+            Grid.SetColumn(outBadge, 1);
+            row.Children.Add(outBadge);
+
+            HistoryPanel.Children.Add(new Border
+            {
+                CornerRadius = new CornerRadius(8),
+                BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
+                BorderThickness = new Thickness(1),
+                Background = (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"],
+                Padding = new Thickness(11, 9, 11, 9),
+                Child = row
+            });
+        }
+    }
+
+    private async void ExportHistory_Click(object sender, RoutedEventArgs e)
+    {
+        var records = await _pipe.QueryHistoryAsync(512);
+        if (records.Count == 0)
+        {
+            ShowToast(Loc.T("toast.history_empty_export"));
+            return;
+        }
+
+        _dialogOpen = true;
+        _store.IsModalDialogOpen = true;
+        try
+        {
+            var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
+            var (path, filterIdx) = Win32Shell.PickSaveHistoryFile(_hwnd, $"traygent-history-{stamp}.json");
+            if (string.IsNullOrWhiteSpace(path)) return;
+
+            var asMarkdown = filterIdx == 2 || path.EndsWith(".md", StringComparison.OrdinalIgnoreCase);
+            string content;
+            if (asMarkdown)
+            {
+                var sb = new System.Text.StringBuilder();
+                sb.AppendLine(Loc.F("history.export_md_title", DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")));
+                sb.AppendLine();
+                sb.AppendLine(Loc.T("history.export_md_header"));
+                sb.AppendLine("| :--- | :--- | :--- | :--- | :--- | :--- |");
+                foreach (var r in records)
+                {
+                    var dt = DateTimeOffset.FromUnixTimeMilliseconds((long)r.TimestampUnixMs).ToLocalTime();
+                    var (outLabel, _) = FormatOutcome(r.Outcome);
+                    var proj = (r.ProjectLabel ?? r.SessionTag).Replace("|", "\\|");
+                    sb.AppendLine($"| {dt:yyyy-MM-dd HH:mm:ss} | {AgentDisplayName(r.Agent)} | {proj} | {outLabel} | {r.RiskLevel} | {r.ReasonCode} |");
+                }
+                content = sb.ToString();
+            }
+            else
+            {
+                content = System.Text.Json.JsonSerializer.Serialize(records, new System.Text.Json.JsonSerializerOptions
+                {
+                    WriteIndented = true
+                });
+            }
+
+            await File.WriteAllTextAsync(path, content, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            ShowToast(Loc.F("toast.history_exported", records.Count, Path.GetFileName(path)));
+        }
+        catch (Exception ex)
+        {
+            ShowToast(Loc.F("toast.export_failed", ex.Message));
+        }
+        finally
+        {
+            _store.IsModalDialogOpen = false;
+            _dialogOpen = false;
+            if (_store.FlyoutVisible) _ = Win32Shell.TrySetForeground(_hwnd);
+        }
+    }
+
+    private async void ClearHistory_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_clearHistoryArmed)
+        {
+            _clearHistoryArmed = true;
+            ClearHistoryText.Text = Loc.T("history.clear_confirm");
+            ClearHistoryText.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 232, 90, 99));
+            ClearHistoryIcon.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 232, 90, 99));
+            var ver = ++_clearArmVersion;
+            _ = Task.Delay(4000).ContinueWith(_ =>
+            {
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (_clearArmVersion == ver) DisarmClearHistory();
+                });
+            });
+            return;
+        }
+
+        DisarmClearHistory();
+        if (string.IsNullOrEmpty(_store.HubEpoch) || _store.HubEpoch == "demo-epoch")
+        {
+            HistoryPanel.Children.Clear();
+            ShowToast(Loc.T("toast.history_cleared"));
+            return;
+        }
+
+        var ok = await _pipe.ClearHistoryAsync(_store.HubEpoch);
+        if (ok)
+        {
+            await LoadHistoryListAsync();
+            ShowToast(Loc.T("toast.history_cleared"));
+        }
+        else
+        {
+            ShowToast(Loc.T("toast.clear_failed"));
+        }
+    }
+
+    private void DisarmClearHistory()
+    {
+        _clearHistoryArmed = false;
+        ClearHistoryText.Text = Loc.T("history.clear");
+        var brush = (Brush)Application.Current.Resources["TextFillColorPrimaryBrush"];
+        ClearHistoryText.Foreground = brush;
+        ClearHistoryIcon.Foreground = brush;
+    }
+
+    private void ShowMainSubView()
+    {
+        DisarmClearHistory();
+        _reviewTarget = null;
+        _reviewChallenge = null;
+        ReviewView.Visibility = Visibility.Collapsed;
+        HistoryView.Visibility = Visibility.Collapsed;
+        SettingsView.Visibility = Visibility.Collapsed;
+        AlertSettingsView.Visibility = Visibility.Collapsed;
+        ComponentsView.Visibility = Visibility.Collapsed;
+        MainView.Visibility = Visibility.Visible;
+        if (_store.FlyoutVisible && _store.HasUnreadResults())
+        {
+            _store.MarkLocalResultsRead();
+            _ = MarkResultsReadOnHubAsync();
+        }
+    }
+
+    private void ShowSettingsSubView()
+    {
+        DisarmClearHistory();
+        MainView.Visibility = Visibility.Collapsed;
+        ReviewView.Visibility = Visibility.Collapsed;
+        HistoryView.Visibility = Visibility.Collapsed;
+        AlertSettingsView.Visibility = Visibility.Collapsed;
+        ComponentsView.Visibility = Visibility.Collapsed;
+        SettingsView.Visibility = Visibility.Visible;
+        RefreshSettingsView();
+        SettingsScrollViewer.ChangeView(null, 0, null, disableAnimation: true);
+        DispatcherQueue.TryEnqueue(() => SettingsScrollViewer.ChangeView(null, 0, null, disableAnimation: true));
+    }
+
+    private void ShowAlertSettingsSubView()
+    {
+        DisarmClearHistory();
+        MainView.Visibility = Visibility.Collapsed;
+        ReviewView.Visibility = Visibility.Collapsed;
+        HistoryView.Visibility = Visibility.Collapsed;
+        SettingsView.Visibility = Visibility.Collapsed;
+        ComponentsView.Visibility = Visibility.Collapsed;
+        AlertSettingsView.Visibility = Visibility.Visible;
+        RefreshAlertSettingsView();
+        AlertSettingsScrollViewer.ChangeView(null, 0, null, disableAnimation: true);
+        DispatcherQueue.TryEnqueue(() => AlertSettingsScrollViewer.ChangeView(null, 0, null, disableAnimation: true));
+    }
+
+    private void RefreshAlertSettingsView()
+    {
+        AlertSettingsPanel.Children.Clear();
+        var pillStyle = (Style)Application.Current.Resources["CompactPillToggleStyle"];
+
+        foreach (var (key, name) in _store.AgentOrder)
+        {
+            var agentKey = key;
+            var (notifyAction, notifyDone, soundAction, soundDone) = _store.GetAlertRule(agentKey);
+
+            var cardBody = new StackPanel { Spacing = 10 };
+
+            var headerRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 7 };
+            headerRow.Children.Add(new Microsoft.UI.Xaml.Shapes.Ellipse
+            {
+                Width = 8,
+                Height = 8,
+                Fill = new SolidColorBrush(AgentBrandColor(agentKey)),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            headerRow.Children.Add(new TextBlock
+            {
+                Text = name,
+                FontSize = 13.5,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                TextLineBounds = TextLineBounds.Tight,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            cardBody.Children.Add(headerRow);
+
+            cardBody.Children.Add(new Border
+            {
+                Height = 1,
+                Background = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"]
+            });
+
+            // Row 1: Action Required (visual flash + sound independently)
+            cardBody.Children.Add(BuildAlertControlRow(
+                Loc.T("alert.action_title"),
+                Loc.T("alert.action_sub"),
+                notifyAction,
+                soundAction,
+                pillStyle,
+                onVisualChanged: v =>
+                {
+                    var (_, d, sa, sd) = _store.GetAlertRule(agentKey);
+                    _store.SetAlertRule(agentKey, v, d, sa, sd);
+                },
+                onSoundChanged: s =>
+                {
+                    var (a, d, _, sd) = _store.GetAlertRule(agentKey);
+                    _store.SetAlertRule(agentKey, a, d, s, sd);
+                    if (s && _store.SoundEnabled) Win32Shell.PlayNotificationSound(isError: false, isDone: false);
+                }));
+
+            cardBody.Children.Add(new Border
+            {
+                Height = 1,
+                Background = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"]
+            });
+
+            // Row 2: Task Completed (visual flash + sound independently)
+            cardBody.Children.Add(BuildAlertControlRow(
+                Loc.T("alert.done_title"),
+                Loc.T("alert.done_sub"),
+                notifyDone,
+                soundDone,
+                pillStyle,
+                onVisualChanged: v =>
+                {
+                    var (a, _, sa, sd) = _store.GetAlertRule(agentKey);
+                    _store.SetAlertRule(agentKey, a, v, sa, sd);
+                },
+                onSoundChanged: s =>
+                {
+                    var (a, d, sa, _) = _store.GetAlertRule(agentKey);
+                    _store.SetAlertRule(agentKey, a, d, sa, s);
+                    if (s && _store.SoundEnabled) Win32Shell.PlayNotificationSound(isError: false, isDone: true);
+                }));
+
+            AlertSettingsPanel.Children.Add(new Border
+            {
+                CornerRadius = new CornerRadius(10),
+                BorderThickness = new Thickness(1),
+                BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
+                Background = (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"],
+                Padding = new Thickness(12, 11, 12, 11),
+                Child = cardBody
+            });
+        }
+    }
+
+    private static Grid BuildAlertControlRow(
+        string title,
+        string subtitle,
+        bool visualOn,
+        bool soundOn,
+        Style pillStyle,
+        Action<bool> onVisualChanged,
+        Action<bool> onSoundChanged)
+    {
+        var row = new Grid { ColumnSpacing = 8 };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        row.Children.Add(new StackPanel
+        {
+            Spacing = 2,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                new TextBlock { Text = title, FontSize = 12.5, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold },
+                new TextBlock
+                {
+                    Text = subtitle,
+                    FontSize = 11,
+                    Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+                }
+            }
+        });
+
+        var controls = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        var visualBtn = new Microsoft.UI.Xaml.Controls.Primitives.ToggleButton
+        {
+            Style = pillStyle,
+            IsChecked = visualOn,
+            Content = BuildIconTextContent("\uEA8F", Loc.T("alert.pill_visual"))
+        };
+        ToolTipService.SetToolTip(visualBtn, Loc.T("tooltip.alert_visual"));
+        visualBtn.Click += (_, _) => onVisualChanged(visualBtn.IsChecked == true);
+        controls.Children.Add(visualBtn);
+
+        var soundBtn = new Microsoft.UI.Xaml.Controls.Primitives.ToggleButton
+        {
+            Style = pillStyle,
+            IsChecked = soundOn,
+            Content = BuildIconTextContent(soundOn ? "\uE767" : "\uE74F", Loc.T("alert.pill_sound"))
+        };
+        ToolTipService.SetToolTip(soundBtn, Loc.T("tooltip.alert_sound"));
+        soundBtn.Click += (_, _) =>
+        {
+            var isOn = soundBtn.IsChecked == true;
+            soundBtn.Content = BuildIconTextContent(isOn ? "\uE767" : "\uE74F", Loc.T("alert.pill_sound"));
+            onSoundChanged(isOn);
+        };
+        controls.Children.Add(soundBtn);
+
+        Grid.SetColumn(controls, 1);
+        row.Children.Add(controls);
+        return row;
+    }
+
+    private static StackPanel BuildIconTextContent(string glyph, string text) => new()
+    {
+        Orientation = Orientation.Horizontal,
+        Spacing = 4,
+        VerticalAlignment = VerticalAlignment.Center,
+        HorizontalAlignment = HorizontalAlignment.Center,
+        Children =
+        {
+            new FontIcon { Glyph = glyph, FontSize = 11, VerticalAlignment = VerticalAlignment.Center },
+            new TextBlock { Text = text, FontSize = 11.5, TextLineBounds = TextLineBounds.Tight, VerticalAlignment = VerticalAlignment.Center }
+        }
+    };
+
+    private void OpenAlertSettings_Click(object sender, RoutedEventArgs e) => ShowAlertSettingsSubView();
+    private void BackToSettings_Click(object sender, RoutedEventArgs e) => ShowSettingsSubView();
+
+    private void AlertAllOn_Click(object sender, RoutedEventArgs e)
+    {
+        _store.SetAllAlertRules(notifyAction: true, notifyDone: true, soundAction: true, soundDone: true);
+        RefreshAlertSettingsView();
+        ShowToast(Loc.T("toast.alert_all_on"));
+    }
+
+    private void AlertActionOnly_Click(object sender, RoutedEventArgs e)
+    {
+        _store.SetAllAlertRules(notifyAction: true, notifyDone: true, soundAction: true, soundDone: false);
+        RefreshAlertSettingsView();
+        ShowToast(Loc.T("toast.alert_action_sound"));
+    }
+
+    private void RefreshSettingsView()
+    {
+        _syncingSettings = true;
+        try
+        {
+            var activeStyle = (Style)Application.Current.Resources["SegmentedTabActiveStyle"];
+            var normalStyle = (Style)Application.Current.Resources["SegmentedTabStyle"];
+
+            ThemeSystemBtn.Style = _store.ThemeMode == "system" ? activeStyle : normalStyle;
+            ThemeLightBtn.Style = _store.ThemeMode == "light" ? activeStyle : normalStyle;
+            ThemeDarkBtn.Style = _store.ThemeMode == "dark" ? activeStyle : normalStyle;
+            ThemeSystemBtn.Content = BuildCenteredTabLabel(Loc.T("settings.theme_system"));
+            ThemeLightBtn.Content = BuildCenteredTabLabel(Loc.T("settings.theme_light"));
+            ThemeDarkBtn.Content = BuildCenteredTabLabel(Loc.T("settings.theme_dark"));
+
+            LangSystemBtn.Style = _store.LanguageMode == "system" ? activeStyle : normalStyle;
+            LangZhBtn.Style = _store.LanguageMode == "zh-CN" ? activeStyle : normalStyle;
+            LangEnBtn.Style = _store.LanguageMode == "en-US" ? activeStyle : normalStyle;
+            LangSystemBtn.Content = BuildCenteredTabLabel(Loc.T("settings.lang_system"));
+            LangZhBtn.Content = BuildCenteredTabLabel(Loc.T("settings.lang_zh"));
+            LangEnBtn.Content = BuildCenteredTabLabel(Loc.T("settings.lang_en"));
+            RefreshExtraLocalesPanel();
+
+            FontSoftBtn.Style = _store.FontPreset == "noto_soft" ? activeStyle : normalStyle;
+            FontImportBtn.Style = _store.FontPreset == "custom" ? activeStyle : normalStyle;
+            FontSystemBtn.Style = _store.FontPreset == "system" ? activeStyle : normalStyle;
+            FontSoftBtn.Content = BuildCenteredTabLabel(Loc.T("settings.font_soft"));
+            FontImportBtn.Content = BuildCenteredTabLabel(Loc.T("settings.font_import"));
+            FontSystemBtn.Content = BuildCenteredTabLabel(Loc.T("settings.font_system"));
+
+            var hasCustomFont = !string.IsNullOrWhiteSpace(_store.CustomFontName)
+                && !string.IsNullOrWhiteSpace(_store.CustomFontPath)
+                && File.Exists(_store.CustomFontPath);
+            if (_store.FontPreset == "custom" && hasCustomFont)
+            {
+                FontHintText.Text = Loc.F("settings.font_current", _store.CustomFontName!);
+                CustomFontInfoRow.Visibility = Visibility.Visible;
+            }
+            else if (hasCustomFont)
+            {
+                FontHintText.Text = Loc.F("settings.font_cached", _store.CustomFontName!);
+                CustomFontInfoRow.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                CustomFontInfoRow.Visibility = Visibility.Collapsed;
+            }
+
+            SettingsSoundCheck.IsChecked = _store.SoundEnabled;
+            if (Math.Abs(SettingsVolumeSlider.Value - _store.SoundVolumePercent) > 0.5)
+            {
+                SettingsVolumeSlider.Value = _store.SoundVolumePercent;
+            }
+            SettingsVolumeText.Text = $"{_store.SoundVolumePercent}%";
+            SettingsDndSwitch.IsOn = _store.DoNotDisturb;
+            SettingsPrivacySwitch.IsOn = _store.PrivacyMode;
+            SettingsAutoStartSwitch.IsOn = Win32Shell.IsAutoStartEnabled();
+
+            RefreshSettingsAgentsPanel();
+        }
+        finally
+        {
+            _syncingSettings = false;
+        }
+    }
+
+    private void RefreshSettingsAgentsPanel()
+    {
+        SettingsAgentsPanel.Children.Clear();
+        var bridges = Win32Shell.ProbeAgentBridgesFast();
+        for (var i = 0; i < bridges.Count; i++)
+        {
+            var b = bridges[i];
+            var (key, name, configured, running, detail) = (b.Key, b.Name, b.Configured, b.Running, b.Detail);
+            if (i > 0)
+            {
+                SettingsAgentsPanel.Children.Add(new Border
+                {
+                    Height = 1,
+                    Background = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"]
+                });
+            }
+
+            var row = new Grid { ColumnSpacing = 8 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var left = new StackPanel { Spacing = 2 };
+            var titleRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            titleRow.Children.Add(new Microsoft.UI.Xaml.Shapes.Ellipse
+            {
+                Width = 7,
+                Height = 7,
+                Fill = new SolidColorBrush(AgentBrandColor(key)),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            titleRow.Children.Add(new TextBlock
+            {
+                Text = name,
+                FontSize = 12.5,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            if (!string.IsNullOrWhiteSpace(b.Version))
+            {
+                titleRow.Children.Add(new TextBlock
+                {
+                    Text = $"v{b.Version}",
+                    FontSize = 10.5,
+                    Foreground = (Brush)Application.Current.Resources["TextFillColorTertiaryBrush"],
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+            }
+            left.Children.Add(titleRow);
+            left.Children.Add(new TextBlock
+            {
+                Text = detail,
+                FontSize = 11,
+                Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+            });
+            row.Children.Add(left);
+
+            var (badgeText, badgeColor) = !configured
+                ? (Loc.T("badge.not_configured"), Windows.UI.Color.FromArgb(255, 246, 187, 82))
+                : running
+                    ? (Loc.T("badge.running"), Windows.UI.Color.FromArgb(255, 81, 213, 148))
+                    : (Loc.T("badge.configured_stopped"), Windows.UI.Color.FromArgb(255, 148, 163, 184));
+            var badge = BuildStatusBadge(badgeText, badgeColor);
+            Grid.SetColumn(badge, 1);
+            row.Children.Add(badge);
+
+            SettingsAgentsPanel.Children.Add(row);
+        }
+    }
+
+    private void OpenSettings_Click(object sender, RoutedEventArgs e) => ShowSettingsSubView();
+
+    private void ThemeMode_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string mode })
+        {
+            _store.SetThemeMode(mode);
+            ApplyThemeAndFont();
+            RefreshSettingsView();
+        }
+    }
+
+    private void LanguageMode_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string mode })
+        {
+            _store.SetLanguageMode(mode);
+            ApplyLocalization(force: true);
+            RefreshUi();
+            RefreshSettingsView();
+        }
+    }
+
+    private void FontPreset_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string preset })
+        {
+            _store.SetFontPreset(preset);
+            ApplyThemeAndFont();
+            RefreshSettingsView();
+        }
+    }
+
+    private void FontImport_Click(object sender, RoutedEventArgs e)
+    {
+        var hasCustom = !string.IsNullOrWhiteSpace(_store.CustomFontPath) && File.Exists(_store.CustomFontPath);
+        if (hasCustom && _store.FontPreset != "custom")
+        {
+            _store.SetFontPreset("custom");
+            ApplyThemeAndFont();
+            RefreshSettingsView();
+            return;
+        }
+        PromptAndImportCustomFont();
+    }
+
+    private void ChangeCustomFont_Click(object sender, RoutedEventArgs e) => PromptAndImportCustomFont();
+
+    private void PromptAndImportCustomFont()
+    {
+        _dialogOpen = true;
+        _store.IsModalDialogOpen = true;
+        try
+        {
+            var picked = Win32Shell.PickFontFile(_hwnd);
+            if (string.IsNullOrWhiteSpace(picked)) return;
+            var (ok, msg) = _store.ImportCustomFont(picked);
+            if (ok)
+            {
+                ApplyThemeAndFont();
+                RefreshSettingsView();
+            }
+            ShowToast(msg);
+        }
+        finally
+        {
+            _store.IsModalDialogOpen = false;
+            _dialogOpen = false;
+            if (_store.FlyoutVisible)
+            {
+                _ = Win32Shell.TrySetForeground(_hwnd);
+            }
+        }
+    }
+
+    private void SettingsSoundCheck_Click(object sender, RoutedEventArgs e)
+    {
+        if (_syncingSettings) return;
+        _store.SetSoundEnabled(SettingsSoundCheck.IsChecked == true);
+    }
+
+    private void SettingsVolumeSlider_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+    {
+        if (_syncingSettings) return;
+        var vol = (int)Math.Round(e.NewValue);
+        if (SettingsVolumeText is not null) SettingsVolumeText.Text = $"{vol}%";
+        if (_store is not null && _store.SoundVolumePercent != vol)
+        {
+            _store.SetSoundVolume(vol);
+        }
+    }
+
+    private void SettingsDndSwitch_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_syncingSettings) return;
+        _store.DoNotDisturb = SettingsDndSwitch.IsOn;
+        if (_store.DoNotDisturb) _store.ClearFlashesOnView();
+        RefreshUi();
+    }
+
+    private void SettingsPrivacySwitch_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_syncingSettings) return;
+        _store.PrivacyMode = SettingsPrivacySwitch.IsOn;
+        RefreshUi();
+    }
+
+    private void SettingsAutoStartSwitch_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_syncingSettings) return;
+        Win32Shell.SetAutoStart(SettingsAutoStartSwitch.IsOn);
+    }
+
+    private void SettingsDemo_Click(object sender, RoutedEventArgs e)
+    {
+        _store.LoadDemoData();
+        ShowMainSubView();
+    }
+
+    private void OpenRuntimeDir_Click(object sender, RoutedEventArgs e)
+    {
+        Win32Shell.OpenFolderInExplorer(ComponentRegistry.ResolveDataRoot());
+    }
+
+    private void RefreshAgents_Click(object sender, RoutedEventArgs e)
+    {
+        RefreshSettingsAgentsPanel();
+    }
+
+    private void BackToMain_Click(object sender, RoutedEventArgs e) => ShowMainSubView();
+    private void Tab_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string tag })
+        {
+            _activeTab = tag;
+            RefreshUi();
+        }
+    }
+    private void QueuedBanner_Click(object sender, RoutedEventArgs e) => _store.FlushQueued();
+    private void ListArea_PointerEntered(object sender, PointerRoutedEventArgs e) { }
+    private void ListArea_PointerExited(object sender, PointerRoutedEventArgs e) { }
+    private void DndToggle_Click(object sender, RoutedEventArgs e)
+    {
+        _store.DoNotDisturb = DndToggle.IsChecked == true;
+        if (_store.DoNotDisturb) _store.ClearFlashesOnView();
+        RefreshUi();
+    }
+    private void SoundPanelToggle_Click(object sender, RoutedEventArgs e)
+    {
+        SoundPanel.Visibility = SoundPanelToggle.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+    }
+    private void SoundEnableCheck_Click(object sender, RoutedEventArgs e)
+    {
+        _store.SetSoundEnabled(SoundEnableCheck.IsChecked == true);
+    }
+    private void SoundVolumeSlider_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+    {
+        var vol = (int)Math.Round(e.NewValue);
+        if (SoundVolumeText is not null) SoundVolumeText.Text = $"{vol}%";
+        if (_store is not null && _store.SoundVolumePercent != vol)
+        {
+            _store.SetSoundVolume(vol);
+        }
+    }
+    private void SoundPreview_Click(object sender, RoutedEventArgs e)
+    {
+        Win32Shell.PlayNotificationSound(isError: false);
+    }
+    private void PrivacyToggle_Click(object sender, RoutedEventArgs e)
+    {
+        _store.PrivacyMode = PrivacyToggle.IsChecked == true;
+        RefreshUi();
+    }
+    private void DemoButton_Click(object sender, RoutedEventArgs e) => _store.LoadDemoData();
+
+    private static string FormatRiskCode(string code)
+    {
+        var key = $"risk.{code}";
+        var translated = Loc.T(key);
+        return translated == key ? code : translated;
+    }
+
+    private static (string Label, Windows.UI.Color Color) FormatOutcome(string outcome) => outcome switch
+    {
+        "approved" => (Loc.T("outcome.approved"), Windows.UI.Color.FromArgb(255, 81, 213, 148)),
+        "denied" or "policy_denied" => (Loc.T("outcome.denied"), Windows.UI.Color.FromArgb(255, 232, 90, 99)),
+        "task_completed" => (Loc.T("outcome.task_completed"), Windows.UI.Color.FromArgb(255, 81, 213, 148)),
+        "task_error" => (Loc.T("outcome.task_error"), Windows.UI.Color.FromArgb(255, 232, 90, 99)),
+        "delegated" => (Loc.T("outcome.delegated"), Windows.UI.Color.FromArgb(255, 96, 180, 255)),
+        "expired" => (Loc.T("outcome.expired"), Windows.UI.Color.FromArgb(255, 246, 187, 82)),
+        _ => (outcome, Windows.UI.Color.FromArgb(255, 148, 163, 184))
+    };
+
+    private static string AgentDisplayName(string key)
+        => ComponentRegistry.GetAgentDisplayName(key);
+
+    private delegate nint LowLevelMouseProc(int nCode, nint wParam, nint lParam);
+    private delegate nint LowLevelKeyboardProc(int nCode, nint wParam, nint lParam);
+    private delegate nint SubclassWndProc(nint hwnd, uint msg, nint wParam, nint lParam);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MSLLHOOKSTRUCT
+    {
+        public Win32Shell.POINT pt;
+        public uint mouseData;
+        public uint flags;
+        public uint time;
+        public nuint dwExtraInfo;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern nint SetWindowsHookExW(int idHook, LowLevelMouseProc lpfn, nint hMod, uint dwThreadId);
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowsHookExW", SetLastError = true)]
+    private static extern nint SetWindowsHookExKeyboardW(int idHook, LowLevelKeyboardProc lpfn, nint hMod, uint dwThreadId);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool UnhookWindowsHookEx(nint hhk);
+
+    [DllImport("user32.dll")]
+    private static extern nint CallNextHookEx(nint hhk, int nCode, nint wParam, nint lParam);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern nint GetWindowLongPtrW(nint hWnd, int nIndex);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern nint SetWindowLongPtrW(nint hWnd, int nIndex, nint dwNewLong);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern nint CallWindowProcW(nint lpPrevWndFunc, nint hWnd, uint msg, nint wParam, nint lParam);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    private static extern nint GetModuleHandleW(string? lpModuleName);
+}

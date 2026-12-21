@@ -1,0 +1,10 @@
+[package]
+name = "dock-ipc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dock-protocol = { path = "../dock-protocol" }
+thiserror.workspace = true
+windows-sys.workspace = true

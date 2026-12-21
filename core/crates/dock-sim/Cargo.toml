@@ -1,0 +1,20 @@
+[package]
+name = "dock-sim"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dock-adapters = { path = "../dock-adapters" }
+dock-hook = { path = "../dock-hook" }
+dock-hub = { path = "../dock-hub" }
+dock-ipc = { path = "../dock-ipc" }
+dock-policy = { path = "../dock-policy" }
+dock-protocol = { path = "../dock-protocol" }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+dock-ctl = { path = "../dock-ctl" }

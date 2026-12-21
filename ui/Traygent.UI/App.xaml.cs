@@ -1,0 +1,184 @@
+using System.Diagnostics;
+using Traygent.UI.Capsule;
+using Traygent.UI.Flyout;
+using Traygent.UI.Ipc;
+using Traygent.UI.State;
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml;
+
+namespace Traygent.UI;
+
+public partial class App : Application
+{
+    private DockStore? _store;
+    private HubPipeClient? _pipeClient;
+    private TaskbarCapsuleWindow? _capsule;
+    private QuickFlyoutWindow? _flyout;
+    private Process? _managedHubProcess;
+    private Mutex? _singleInstanceMutex;
+
+    public App()
+    {
+        InitializeComponent();
+        UnhandledException += (_, e) =>
+        {
+            LogError("UnhandledException", e.Exception);
+        };
+    }
+
+    private static void LogError(string tag, Exception ex)
+    {
+        try
+        {
+            var dir = Traygent.UI.Components.ComponentRegistry.ResolveDataRoot();
+            Directory.CreateDirectory(dir);
+            File.AppendAllText(Path.Combine(dir, "ui-error.log"), $"[{DateTime.Now:O}] {tag}: {ex}\n");
+        }
+        catch { }
+    }
+
+    protected override void OnLaunched(LaunchActivatedEventArgs args)
+    {
+        var cmdArgs = Environment.GetCommandLineArgs();
+        var demoMode = cmdArgs.Any(a => a.Equals("--demo", StringComparison.OrdinalIgnoreCase));
+        var noSpawnHub = cmdArgs.Any(a => a.Equals("--no-hub-spawn", StringComparison.OrdinalIgnoreCase));
+        string? scope = null;
+        for (var i = 1; i + 1 < cmdArgs.Length; i++)
+        {
+            if (cmdArgs[i].Equals("--scope", StringComparison.OrdinalIgnoreCase))
+            {
+                scope = cmdArgs[i + 1];
+            }
+        }
+
+        // Prevent accidental duplicate instances for the same scope/mode.
+        var mutexName = demoMode
+            ? "Local\\Traygent.UI.Demo"
+            : $"Local\\Traygent.UI.{(string.IsNullOrWhiteSpace(scope) ? "Default" : scope)}";
+        _singleInstanceMutex = new Mutex(true, mutexName, out var createdNew);
+        if (!createdNew)
+        {
+            Exit();
+            return;
+        }
+
+        _store = new DockStore();
+        _pipeClient = new HubPipeClient(scope);
+        var dispatcher = DispatcherQueue.GetForCurrentThread();
+
+        if (!demoMode && !noSpawnHub)
+        {
+            TryEnsureHubRunning(scope);
+        }
+
+        _flyout = new QuickFlyoutWindow(_store, _pipeClient);
+        _capsule = new TaskbarCapsuleWindow(_store);
+        _flyout.SetCapsuleHwnd(_capsule.Hwnd);
+
+        _capsule.CapsuleClicked += (x, y, w, h, scale) =>
+        {
+            _flyout.ToggleNearAnchor(x, y, w, h, scale);
+        };
+        _capsule.OpenSettingsRequested += (x, y, w, h, scale) =>
+        {
+            _flyout.ShowSettingsNearAnchor(x, y, w, h, scale);
+        };
+        _capsule.ToggleDndRequested += () =>
+        {
+            _store.DoNotDisturb = !_store.DoNotDisturb;
+            if (_store.DoNotDisturb) _store.ClearFlashesOnView();
+            _flyout.RefreshUi();
+            _capsule.UpdatePositionAndRender(forceShow: false);
+        };
+        _capsule.TogglePrivacyRequested += () =>
+        {
+            _store.PrivacyMode = !_store.PrivacyMode;
+            _flyout.RefreshUi();
+        };
+        _capsule.DemoTriggerRequested += () =>
+        {
+            _store.LoadDemoData();
+        };
+        _capsule.ExitRequested += ShutdownApp;
+
+        _flyout.Closed += (_, _) => ShutdownApp();
+
+        // Marshal all Named Pipe events back to the single STA UI thread.
+        _pipeClient.ConnectionChanged += connected =>
+            dispatcher.TryEnqueue(() => _store.SetConnected(connected));
+        _pipeClient.SnapshotReceived += snap =>
+            dispatcher.TryEnqueue(() => _store.ApplySnapshot(snap));
+        _pipeClient.ApprovalCreated += evt =>
+            dispatcher.TryEnqueue(() => _store.ApplyApprovalCreated(evt));
+        _pipeClient.ApprovalUpdated += evt =>
+            dispatcher.TryEnqueue(() => _store.ApplyApprovalUpdated(evt));
+        _pipeClient.ApprovalResolved += evt =>
+            dispatcher.TryEnqueue(() => _store.ApplyApprovalResolved(evt));
+        _pipeClient.SessionUpdated += evt =>
+            dispatcher.TryEnqueue(() => _store.ApplySessionUpdated(evt));
+
+        if (demoMode)
+        {
+            _store.LoadDemoData();
+            var anchor = _capsule.GetAnchorBounds();
+            _flyout.ShowNearAnchor(anchor.Left, anchor.Top, anchor.Width, anchor.Height, anchor.Scale);
+        }
+        else
+        {
+            _pipeClient.Start();
+        }
+    }
+
+    private void TryEnsureHubRunning(string? scope)
+    {
+        try
+        {
+            var baseDir = AppContext.BaseDirectory;
+            var candidates = new[]
+            {
+                Path.Combine(baseDir, "dock-hub.exe"),
+                Path.GetFullPath(Path.Combine(baseDir, @"..\..\..\..\..\..\core\target\release\dock-hub.exe")),
+                Path.GetFullPath(Path.Combine(baseDir, @"..\..\..\..\..\..\core\target\debug\dock-hub.exe"))
+            };
+            var hubExe = candidates.FirstOrDefault(File.Exists);
+            if (hubExe is null) return;
+
+            var historyDir = Path.Combine(Traygent.UI.Components.ComponentRegistry.ResolveDataRoot(), "history");
+            var psi = new ProcessStartInfo
+            {
+                FileName = hubExe,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WindowStyle = ProcessWindowStyle.Hidden
+            };
+            psi.ArgumentList.Add("--history-dir");
+            psi.ArgumentList.Add(historyDir);
+            if (!string.IsNullOrWhiteSpace(scope))
+            {
+                psi.ArgumentList.Add("--scope");
+                psi.ArgumentList.Add(scope);
+            }
+            _managedHubProcess = Process.Start(psi);
+        }
+        catch
+        {
+            // If hub is already running (PipeNameTaken) or unavailable, HubPipeClient connects to the existing instance.
+        }
+    }
+
+    private void ShutdownApp()
+    {
+        try { _capsule?.Dispose(); } catch { }
+        try { _ = _pipeClient?.DisposeAsync(); } catch { }
+        try
+        {
+            if (_managedHubProcess is { HasExited: false })
+            {
+                _managedHubProcess.Kill();
+            }
+        }
+        catch { }
+        try { _singleInstanceMutex?.Dispose(); } catch { }
+        Exit();
+    }
+}

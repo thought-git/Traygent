@@ -1,0 +1,23 @@
+[package]
+name = "dock-hook"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "dock-hook"
+path = "src/main.rs"
+
+[[bin]]
+name = "adapter-antigravity"
+path = "src/bin/adapter_antigravity.rs"
+
+[[bin]]
+name = "adapter-codex"
+path = "src/bin/adapter_codex.rs"
+
+[dependencies]
+dock-adapters = { path = "../dock-adapters" }
+dock-ipc = { path = "../dock-ipc" }
+dock-policy = { path = "../dock-policy" }
+dock-protocol = { path = "../dock-protocol" }

@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "kind": "agent-adapter",
+  "id": "codex",
+  "display_name": "Codex",
+  "version": "1.0.0",
+  "author": "Traygent Official",
+  "trust_tier": "official",
+  "description": "OpenAI Codex PermissionRequest / PreToolUse / Stop bridge component",
+  "min_core_version": "0.1.0",
+  "protocol_version": 1,
+  "tested_host_versions": "codex-cli 0.175+ / Codex Desktop",
+  "accent_color": "#4E65FF",
+  "assets": {
+    "icon": "assets/icon.png",
+    "icon_dark": "assets/icon-dark.png",
+    "appx_icon_dark_relative": "assets\\Square44x44Logo.targetsize-96_altform-unplated.png",
+    "appx_icon_light_relative": "assets\\Square44x44Logo.targetsize-96_altform-lightunplated.png",
+    "appx_icon_fallback_relative": "assets\\Square44x44Logo.scale-200.png"
+  },
+  "detect": {
+    "exe_hints": [
+      "%LOCALAPPDATA%\\Microsoft\\WindowsApps\\OpenAI.Codex*",
+      "%LOCALAPPDATA%\\Microsoft\\WindowsApps\\codex.exe"
+    ],
+    "config_dir": "%USERPROFILE%\\.codex",
+    "installed_markers": [
+      {
+        "file": "%USERPROFILE%\\.codex\\hooks.json",
+        "contains": "adapter-codex"
+      },
+      {
+        "file": "%USERPROFILE%\\.codex\\hooks.json",
+        "contains": "dock-hook"
+      }
+    ]
+  },
+  "window_match": {
+    "process_names": ["ChatGPT.exe", "codex.exe", "WindowsTerminal.exe"],
+    "identify_process_names": ["codex.exe"],
+    "identify_path_rules": [
+      { "process_name": "ChatGPT.exe", "path_contains": "OpenAI.Codex" }
+    ],
+    "path_bonus_keywords": ["OpenAI.Codex"],
+    "deep_link_template": "codex://threads/{session_id}",
+    "appx_family_prefix": "OpenAI.Codex_2p2nqsd0c76g0",
+    "appx_relative_exe": "app\\ChatGPT.exe",
+    "supports_thread_deeplink": true
+  },
+  "bridge": {
+    "mode": "hook-adapter",
+    "adapter_id": "codex-v1",
+    "entry": "payload/adapter-codex.exe",
+    "install_strategy": "merge_codex_hooks",
+    "post_install_notice": {
+      "zh-CN": "首次接入或更新后，请在 Codex 中确认信任 hooks.json。",
+      "en-US": "After first install or update, please trust hooks.json once inside Codex."
+    }
+  }
+}

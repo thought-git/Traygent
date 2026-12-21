@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "kind": "agent-adapter",
+  "id": "antigravity",
+  "display_name": "Antigravity",
+  "version": "1.0.0",
+  "author": "Traygent Official",
+  "trust_tier": "official",
+  "description": "Google Antigravity PreToolUse / PostToolUse / Stop bridge component",
+  "min_core_version": "0.1.0",
+  "protocol_version": 1,
+  "tested_host_versions": "Antigravity Desktop 2.x",
+  "accent_color": "#3186FF",
+  "assets": {
+    "icon": "assets/icon.png",
+    "host_icon_candidates": [
+      "%LOCALAPPDATA%\\Programs\\antigravity\\resources\\app.asar.unpacked\\icon.ico"
+    ]
+  },
+  "detect": {
+    "exe_hints": [
+      "%LOCALAPPDATA%\\Programs\\antigravity"
+    ],
+    "config_dir": "%USERPROFILE%\\.gemini\\config",
+    "installed_markers": [
+      {
+        "file": "%USERPROFILE%\\.gemini\\config\\plugins\\traygent\\hooks.json"
+      }
+    ]
+  },
+  "window_match": {
+    "process_names": ["Antigravity.exe"],
+    "path_bonus_keywords": [],
+    "supports_thread_deeplink": false
+  },
+  "bridge": {
+    "mode": "hook-adapter",
+    "adapter_id": "antigravity-v1",
+    "entry": "payload/adapter-antigravity.exe",
+    "install_strategy": "antigravity_plugin",
+    "post_install_notice": {
+      "zh-CN": "已在 ~/.gemini/config/plugins/traygent/ 安装独立插件，重启 Antigravity 后自动生效。",
+      "en-US": "Installed standalone plugin under ~/.gemini/config/plugins/traygent/. Restart Antigravity to activate."
+    }
+  }
+}
