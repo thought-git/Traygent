@@ -241,8 +241,174 @@ public sealed class TaskbarCapsuleWindow : IDisposable
             _ = DestroyIcon(hIcon);
             return bmp;
         }
+        if (path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
+            path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+        {
+            var large = new nint[1];
+            var count = ExtractIconExW(path, 0, large, null, 1);
+            if (count > 0 && large[0] != 0)
+            {
+                _ = GdipCreateBitmapFromHICON(large[0], out var bmp);
+                _ = DestroyIcon(large[0]);
+                return bmp;
+            }
+            return 0;
+        }
         _ = GdipCreateBitmapFromFile(path, out var img);
         return img;
+    }
+
+    private nint TryLoadHostAppIconDynamic(InstalledAgentComponent comp)
+    {
+        // A. Windows Uninstall Registry (InstallLocation + DisplayIcon) — works on any drive/custom folder
+        var displayName = comp.DisplayName;
+        var procNames = comp.Manifest.WindowMatch?.IdentifyProcessNames ?? comp.Manifest.WindowMatch?.ProcessNames;
+        var regIcon = TryFindIconViaUninstallRegistry(displayName, procNames);
+        if (regIcon != 0) return regIcon;
+
+        // B. PATH shim reverse lookup (e.g. dsh.cmd -> <install_root>\resources\icon.png)
+        if (string.Equals(comp.Id, "deepseek_harness", StringComparison.OrdinalIgnoreCase))
+        {
+            var dshIcon = TryFindDeepSeekHarnessIconFromPath();
+            if (dshIcon != 0) return dshIcon;
+        }
+
+        // C. Running host process executable directory / embedded .exe icon
+        if (procNames is { Count: > 0 })
+        {
+            foreach (var rawProc in procNames)
+            {
+                var name = Path.GetFileNameWithoutExtension(rawProc);
+                if (string.IsNullOrWhiteSpace(name) ||
+                    string.Equals(name, "WindowsTerminal", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                try
+                {
+                    var procs = System.Diagnostics.Process.GetProcessesByName(name);
+                    try
+                    {
+                        foreach (var p in procs)
+                        {
+                            string? exePath = null;
+                            try { exePath = p.MainModule?.FileName; } catch { }
+                            if (string.IsNullOrWhiteSpace(exePath)) continue;
+                            var dir = Path.GetDirectoryName(exePath);
+                            if (!string.IsNullOrWhiteSpace(dir))
+                            {
+                                var png = Path.Combine(dir, "resources", "icon.png");
+                                var bmp = LoadBitmapOrIconFile(png);
+                                if (bmp != 0) return bmp;
+                            }
+                            var exeBmp = LoadBitmapOrIconFile(exePath);
+                            if (exeBmp != 0) return exeBmp;
+                        }
+                    }
+                    finally
+                    {
+                        foreach (var p in procs) p.Dispose();
+                    }
+                }
+                catch { }
+            }
+        }
+        return 0;
+    }
+
+    private nint TryFindIconViaUninstallRegistry(string displayName, List<string>? procNames)
+    {
+        if (string.IsNullOrWhiteSpace(displayName)) return 0;
+        var roots = new (Microsoft.Win32.RegistryKey Hive, string SubKey)[]
+        {
+            (Microsoft.Win32.Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Uninstall"),
+            (Microsoft.Win32.Registry.LocalMachine, @"Software\Microsoft\Windows\CurrentVersion\Uninstall"),
+            (Microsoft.Win32.Registry.LocalMachine, @"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
+        };
+
+        foreach (var (hive, subKey) in roots)
+        {
+            try
+            {
+                using var parent = hive.OpenSubKey(subKey);
+                if (parent is null) continue;
+                foreach (var keyName in parent.GetSubKeyNames())
+                {
+                    try
+                    {
+                        using var appKey = parent.OpenSubKey(keyName);
+                        var name = appKey?.GetValue("DisplayName") as string;
+                        if (string.IsNullOrWhiteSpace(name) ||
+                            !name.Contains(displayName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+
+                        var installDir = (appKey?.GetValue("InstallLocation") as string)?.Trim().Trim('"');
+                        if (!string.IsNullOrWhiteSpace(installDir) && Directory.Exists(installDir))
+                        {
+                            foreach (var rel in new[] { @"resources\icon.png", @"resources\app.ico", "icon.png" })
+                            {
+                                var bmp = LoadBitmapOrIconFile(Path.Combine(installDir, rel));
+                                if (bmp != 0) return bmp;
+                            }
+                            if (procNames is { Count: > 0 })
+                            {
+                                foreach (var proc in procNames)
+                                {
+                                    var bmp = LoadBitmapOrIconFile(Path.Combine(installDir, proc));
+                                    if (bmp != 0) return bmp;
+                                }
+                            }
+                        }
+
+                        var rawIcon = (appKey?.GetValue("DisplayIcon") as string)?.Trim();
+                        if (!string.IsNullOrWhiteSpace(rawIcon))
+                        {
+                            var iconFile = rawIcon.Split(',')[0].Trim().Trim('"');
+                            var bmp = LoadBitmapOrIconFile(iconFile);
+                            if (bmp != 0) return bmp;
+                        }
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+        }
+        return 0;
+    }
+
+    private nint TryFindDeepSeekHarnessIconFromPath()
+    {
+        var envDir = Environment.GetEnvironmentVariable("DEEPSEEK_HARNESS_DIR");
+        if (!string.IsNullOrWhiteSpace(envDir))
+        {
+            var bmp = LoadBitmapOrIconFile(Path.Combine(envDir, "resources", "icon.png"));
+            if (bmp != 0) return bmp;
+            bmp = LoadBitmapOrIconFile(Path.Combine(envDir, "DeepSeek Harness.exe"));
+            if (bmp != 0) return bmp;
+        }
+        var pathVar = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
+        foreach (var rawDir in pathVar.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            try
+            {
+                var cmd = Path.Combine(rawDir.Trim('"'), "dsh.cmd");
+                if (!File.Exists(cmd)) continue;
+                var dir = new DirectoryInfo(rawDir.Trim('"'));
+                // <root>\resources\runtime\cli\bin -> 4 levels up to <root>
+                var root = dir.Parent?.Parent?.Parent?.Parent?.FullName;
+                if (!string.IsNullOrWhiteSpace(root))
+                {
+                    var bmp = LoadBitmapOrIconFile(Path.Combine(root, "resources", "icon.png"));
+                    if (bmp != 0) return bmp;
+                    bmp = LoadBitmapOrIconFile(Path.Combine(root, "DeepSeek Harness.exe"));
+                    if (bmp != 0) return bmp;
+                }
+            }
+            catch { }
+        }
+        return 0;
     }
 
     private void LoadComponentIconBitmaps()
@@ -295,6 +461,12 @@ public sealed class TaskbarCapsuleWindow : IDisposable
                         ? darkBmp
                         : LoadBitmapOrIconFile(lightPath);
                 }
+            }
+
+            // 4. Universal Windows host discovery (Uninstall registry / PATH / running process)
+            if (lightBmp == 0 && darkBmp == 0)
+            {
+                lightBmp = TryLoadHostAppIconDynamic(comp);
             }
 
             if (lightBmp == 0) lightBmp = darkBmp;
@@ -1677,6 +1849,9 @@ public sealed class TaskbarCapsuleWindow : IDisposable
 
     [DllImport("user32.dll")]
     private static extern bool DestroyIcon(nint hIcon);
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint ExtractIconExW(string lpszFile, int nIconIndex, nint[]? phiconLarge, nint[]? phiconSmall, uint nIcons);
 
     [DllImport("user32.dll")]
     private static extern nint GetDC(nint hWnd);

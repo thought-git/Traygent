@@ -87,22 +87,146 @@ fn probe_codex() -> AgentProbeResult {
     }
 }
 
+pub fn resolve_dsh_cmd() -> Option<PathBuf> {
+    if let Ok(dir) = env::var("DEEPSEEK_HARNESS_DIR") {
+        let p = PathBuf::from(dir)
+            .join("resources")
+            .join("runtime")
+            .join("cli")
+            .join("bin")
+            .join("dsh.cmd");
+        if p.exists() {
+            return Some(p);
+        }
+    }
+    if let Some(path_os) = env::var_os("PATH") {
+        for entry in env::split_paths(&path_os) {
+            let candidate = entry.join("dsh.cmd");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    if let Some(dir) = resolve_dsh_install_dir_from_registry() {
+        let p = dir
+            .join("resources")
+            .join("runtime")
+            .join("cli")
+            .join("bin")
+            .join("dsh.cmd");
+        if p.exists() {
+            return Some(p);
+        }
+    }
+    for base in default_dsh_install_dirs() {
+        let p = base
+            .join("resources")
+            .join("runtime")
+            .join("cli")
+            .join("bin")
+            .join("dsh.cmd");
+        if p.exists() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+pub fn resolve_dsh_install_dir() -> Option<PathBuf> {
+    if let Ok(dir) = env::var("DEEPSEEK_HARNESS_DIR") {
+        let p = PathBuf::from(dir);
+        if p.exists() {
+            return Some(p);
+        }
+    }
+    if let Some(cmd) = resolve_dsh_cmd() {
+        // <root>\resources\runtime\cli\bin\dsh.cmd -> 5 ancestors up
+        if let Some(root) = cmd
+            .parent()
+            .and_then(|p| p.parent())
+            .and_then(|p| p.parent())
+            .and_then(|p| p.parent())
+            .and_then(|p| p.parent())
+            && root.join("DeepSeek Harness.exe").exists()
+        {
+            return Some(root.to_path_buf());
+        }
+    }
+    if let Some(dir) = resolve_dsh_install_dir_from_registry() {
+        return Some(dir);
+    }
+    for base in default_dsh_install_dirs() {
+        if base.join("DeepSeek Harness.exe").exists() {
+            return Some(base);
+        }
+    }
+    None
+}
+
+fn default_dsh_install_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(local) = env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+        dirs.push(local.join("Programs").join("DeepSeek Harness"));
+    }
+    if let Some(pf) = env::var_os("ProgramFiles").map(PathBuf::from) {
+        dirs.push(pf.join("DeepSeek Harness"));
+    }
+    if let Some(pf86) = env::var_os("ProgramFiles(x86)").map(PathBuf::from) {
+        dirs.push(pf86.join("DeepSeek Harness"));
+    }
+    dirs
+}
+
+#[cfg(windows)]
+fn resolve_dsh_install_dir_from_registry() -> Option<PathBuf> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let script = r#"
+$roots = @(
+  'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
+  'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
+  'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+)
+$item = Get-ItemProperty $roots -ErrorAction SilentlyContinue |
+  Where-Object { $_.DisplayName -like '*DeepSeek Harness*' } |
+  Select-Object -First 1
+if ($item -and $item.InstallLocation) { Write-Output $item.InstallLocation }
+"#;
+    let out = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if raw.is_empty() {
+        return None;
+    }
+    let p = PathBuf::from(raw);
+    p.exists().then_some(p)
+}
+
+#[cfg(not(windows))]
+fn resolve_dsh_install_dir_from_registry() -> Option<PathBuf> {
+    None
+}
+
 fn probe_deepseek_harness() -> AgentProbeResult {
     let mut hints = Vec::new();
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Ok(dir) = env::var("DEEPSEEK_HARNESS_DIR") {
-        let base = PathBuf::from(dir);
-        candidates.push(base.join("DeepSeek Harness.exe"));
-        candidates.push(base.join("resources").join("runtime").join("cli").join("bin").join("dsh.cmd"));
+    if let Some(dir) = resolve_dsh_install_dir() {
+        let exe = dir.join("DeepSeek Harness.exe");
+        if exe.exists() {
+            hints.push(exe.display().to_string());
+        }
     }
-    if let Some(local) = env::var_os("LOCALAPPDATA").map(PathBuf::from) {
-        let base = local.join("Programs").join("DeepSeek Harness");
-        candidates.push(base.join("DeepSeek Harness.exe"));
-        candidates.push(base.join("resources").join("runtime").join("cli").join("bin").join("dsh.cmd"));
-    }
-    for candidate in candidates {
-        if candidate.exists() {
-            hints.push(candidate.display().to_string());
+    if let Some(cmd) = resolve_dsh_cmd() {
+        let s = cmd.display().to_string();
+        if !hints.contains(&s) {
+            hints.push(s);
         }
     }
     let home = user_home();

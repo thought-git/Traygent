@@ -798,31 +798,25 @@ fn apply_host_bridge(
         }
         "dsh_cordis_plugin" => {
             let plugin_dir = entry_path.ok_or("dsh_cordis_plugin requires bridge.entry")?;
-            let dsh_cmd = resolve_dsh_cmd();
-            if dsh_cmd.exists() {
+            write_dsh_runtime_hint(&plugin_dir, actions);
+            if let Some(dsh_cmd) = crate::agents::resolve_dsh_cmd() {
                 let link_arg = format!("link:{}", plugin_dir.display());
-                let out = Command::new("cmd.exe")
-                    .args([
-                        "/C",
-                        &dsh_cmd.display().to_string(),
-                        "plugin",
-                        "--profile",
-                        "desktop",
-                        "add",
-                        &link_arg,
-                    ])
-                    .output()
-                    .map_err(|e| format!("failed to run dsh.cmd: {e}"))?;
+                let out = run_dsh_plugin_cmd(&dsh_cmd, &["plugin", "--profile", "desktop", "add", &link_arg])?;
                 if !out.status.success() {
-                    return Err(format!(
-                        "dsh plugin add failed: {}",
-                        String::from_utf8_lossy(&out.stderr).trim()
-                    ));
+                    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    let detail = if !stderr.is_empty() { stderr } else { stdout };
+                    return Err(format!("dsh plugin add failed: {detail}"));
                 }
-                actions.push(format!("linked DeepSeek Harness plugin -> {}", plugin_dir.display()));
+                ensure_dsh_desktop_bundle(&home, "dsh-traygent", true, actions)?;
+                actions.push(format!(
+                    "linked DeepSeek Harness plugin via {} -> {}",
+                    dsh_cmd.display(),
+                    plugin_dir.display()
+                ));
             } else {
                 actions.push(format!(
-                    "DeepSeek Harness CLI not found; plugin unpacked at {}",
+                    "DeepSeek Harness CLI (dsh.cmd) not found in PATH/registry; plugin unpacked at {} (set DEEPSEEK_HARNESS_DIR and reinstall to auto-link)",
                     plugin_dir.display()
                 ));
             }
@@ -865,37 +859,107 @@ fn remove_host_bridge(manifest: &ComponentManifest, actions: &mut Vec<String>) -
             }
         }
         "dsh_cordis_plugin" => {
-            let dsh_cmd = resolve_dsh_cmd();
-            if dsh_cmd.exists() {
-                let _ = Command::new("cmd.exe")
-                    .args([
-                        "/C",
-                        &dsh_cmd.display().to_string(),
-                        "plugin",
-                        "--profile",
-                        "desktop",
-                        "remove",
-                        "dsh-traygent",
-                    ])
-                    .output();
+            if let Some(dsh_cmd) = crate::agents::resolve_dsh_cmd() {
+                let _ = run_dsh_plugin_cmd(&dsh_cmd, &["plugin", "--profile", "desktop", "remove", "dsh-traygent"]);
                 actions.push("removed dsh-traygent from DeepSeek Harness desktop profile".into());
             }
+            let _ = ensure_dsh_desktop_bundle(&home, "dsh-traygent", false, actions);
         }
         _ => {}
     }
     Ok(())
 }
 
-fn resolve_dsh_cmd() -> PathBuf {
-    if let Ok(dir) = std::env::var("DEEPSEEK_HARNESS_DIR") {
-        let p = PathBuf::from(dir).join("resources").join("runtime").join("cli").join("bin").join("dsh.cmd");
-        if p.exists() { return p; }
+fn run_dsh_plugin_cmd(dsh_cmd: &Path, args: &[&str]) -> Result<std::process::Output, String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut cmdline = format!("\"{}\"", dsh_cmd.display());
+        for a in args {
+            cmdline.push(' ');
+            if a.contains(' ') || a.contains('\t') {
+                cmdline.push('"');
+                cmdline.push_str(a);
+                cmdline.push('"');
+            } else {
+                cmdline.push_str(a);
+            }
+        }
+        Command::new("cmd.exe")
+            .raw_arg(format!("/D /S /C \"{cmdline}\""))
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| format!("failed to run {}: {e}", dsh_cmd.display()))
     }
-    if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
-        let p = local.join("Programs").join("DeepSeek Harness").join("resources").join("runtime").join("cli").join("bin").join("dsh.cmd");
-        if p.exists() { return p; }
+    #[cfg(not(windows))]
+    {
+        Command::new(dsh_cmd)
+            .args(args)
+            .output()
+            .map_err(|e| format!("failed to run {}: {e}", dsh_cmd.display()))
     }
-    PathBuf::from("dsh.cmd")
+}
+
+fn write_dsh_runtime_hint(plugin_dir: &Path, actions: &mut Vec<String>) {
+    let hook_exe = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("dock-hook.exe")))
+        .filter(|p| p.exists());
+    let Some(hook_exe) = hook_exe else {
+        return;
+    };
+    let data_root = resolve_data_root();
+    let payload = serde_json::json!({
+        "hookExe": hook_exe.display().to_string(),
+        "dataDir": data_root.display().to_string(),
+    });
+    let serialized = serde_json::to_string_pretty(&payload).unwrap_or_default();
+    let plugin_hint = plugin_dir.join("traygent-runtime.json");
+    if write_atomic(&plugin_hint, &serialized).is_ok() {
+        actions.push(format!("wrote hook runtime hint -> {}", plugin_hint.display()));
+    }
+    let root_hint = data_root.join("traygent-runtime.json");
+    let _ = write_atomic(&root_hint, &serialized);
+}
+
+fn ensure_dsh_desktop_bundle(
+    home: &Path,
+    pkg_name: &str,
+    enable: bool,
+    actions: &mut Vec<String>,
+) -> Result<(), String> {
+    let pkg_path = home
+        .join(".dsh")
+        .join("profiles")
+        .join("desktop")
+        .join("package.json");
+    if !pkg_path.exists() {
+        return Ok(());
+    }
+    let raw = fs::read_to_string(&pkg_path).map_err(|e| e.to_string())?;
+    let mut doc: serde_json::Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+    let bundles = doc
+        .get_mut("dsh")
+        .and_then(|v| v.get_mut("profile"))
+        .and_then(|v| v.get_mut("bundles"))
+        .and_then(|v| v.as_array_mut());
+    let Some(bundles) = bundles else {
+        return Ok(());
+    };
+    let exists = bundles.iter().any(|v| v.as_str() == Some(pkg_name));
+    if enable && !exists {
+        bundles.push(serde_json::Value::String(pkg_name.to_string()));
+        write_with_backup(&pkg_path, &serde_json::to_string_pretty(&doc).unwrap())
+            .map_err(|e| e.to_string())?;
+        actions.push(format!("enabled {pkg_name} in DeepSeek Harness desktop bundles"));
+    } else if !enable && exists {
+        bundles.retain(|v| v.as_str() != Some(pkg_name));
+        write_with_backup(&pkg_path, &serde_json::to_string_pretty(&doc).unwrap())
+            .map_err(|e| e.to_string())?;
+        actions.push(format!("disabled {pkg_name} in DeepSeek Harness desktop bundles"));
+    }
+    Ok(())
 }
 
 fn write_atomic(path: &Path, content: &str) -> std::io::Result<()> {

@@ -1,14 +1,38 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 export const name = 'dsh-traygent';
 
+const PLUGIN_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const LOCAL_APPDATA = process.env.LOCALAPPDATA || '';
-const DATA_ROOT = process.env.TRAYGENT_DATA_DIR || (LOCAL_APPDATA ? path.join(LOCAL_APPDATA, 'Traygent') : '');
+const PROGRAM_FILES = process.env.ProgramFiles || '';
+
+function readRuntimeHint(hintPath) {
+  try {
+    if (!hintPath || !fs.existsSync(hintPath)) return null;
+    return JSON.parse(fs.readFileSync(hintPath, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+const PLUGIN_HINT = readRuntimeHint(path.join(PLUGIN_DIR, 'traygent-runtime.json'));
+const DATA_ROOT =
+  process.env.TRAYGENT_DATA_DIR ||
+  (typeof PLUGIN_HINT?.dataDir === 'string' && PLUGIN_HINT.dataDir.trim()) ||
+  (LOCAL_APPDATA ? path.join(LOCAL_APPDATA, 'Traygent') : '');
+const ROOT_HINT = DATA_ROOT ? readRuntimeHint(path.join(DATA_ROOT, 'traygent-runtime.json')) : null;
+const PORTABLE_ROOT = path.resolve(PLUGIN_DIR, '..', '..', '..', '..', '..', '..');
+
 const DEFAULT_HOOK_CANDIDATES = [
   process.env.TRAYGENT_HOOK_EXE || '',
+  typeof PLUGIN_HINT?.hookExe === 'string' ? PLUGIN_HINT.hookExe.trim() : '',
+  typeof ROOT_HINT?.hookExe === 'string' ? ROOT_HINT.hookExe.trim() : '',
+  path.join(PORTABLE_ROOT, 'dock-hook.exe'),
   LOCAL_APPDATA ? path.join(LOCAL_APPDATA, 'Programs', 'Traygent', 'dock-hook.exe') : '',
+  PROGRAM_FILES ? path.join(PROGRAM_FILES, 'Traygent', 'dock-hook.exe') : '',
   DATA_ROOT ? path.join(DATA_ROOT, 'dock-hook.exe') : '',
 ].filter(Boolean);
 const BOOT_STAMP_PATH = DATA_ROOT ? path.join(DATA_ROOT, 'dsh-plugin-boot.json') : '';
