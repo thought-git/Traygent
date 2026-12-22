@@ -56,6 +56,10 @@ public sealed class DockStore
     private sealed class UiPrefsDto
     {
         public bool SoundEnabled { get; set; } = true;
+        public bool HideTrayIcon { get; set; }
+        public bool AntigravityStrictReview { get; set; }
+        public bool SkipHighRiskAck { get; set; }
+        public int NoticeAcknowledgedVersion { get; set; }
         public int SoundVolumePercent { get; set; } = 80;
         public string ThemeMode { get; set; } = "system";
         public string LanguageMode { get; set; } = "system";
@@ -71,6 +75,12 @@ public sealed class DockStore
     public ulong PolicyRevision { get; private set; } = 1;
     public bool DoNotDisturb { get; set; }
     public bool SoundEnabled { get; private set; } = true;
+    public bool HideTrayIcon { get; private set; }
+    public bool AntigravityStrictReview { get; private set; }
+    public bool SkipHighRiskAck { get; private set; }
+    public const int CurrentNoticeVersion = 1;
+    public int NoticeAcknowledgedVersion { get; private set; }
+    public bool NeedsFirstRunNotice => NoticeAcknowledgedVersion < CurrentNoticeVersion;
     public int SoundVolumePercent { get; private set; } = 80;
     public string ThemeMode { get; private set; } = "system";
     public string LanguageMode { get; private set; } = "system";
@@ -100,6 +110,7 @@ public sealed class DockStore
     private readonly Dictionary<string, SessionViewDto> _sessions = new();
     private readonly Dictionary<string, (FlashKind Kind, long StartedMs)> _flashes = new();
     private readonly List<ApprovalViewDto> _queuedWhileFrozen = [];
+    private readonly HashSet<string> _autoApproveSessions = new(StringComparer.OrdinalIgnoreCase);
 
     public IReadOnlyList<(string Key, string Name)> AgentOrder => _agentOrder;
     public IReadOnlyList<ApprovalViewDto> Approvals => SortApprovals(_approvals.Values);
@@ -112,6 +123,7 @@ public sealed class DockStore
     public event Action<string, FlashKind>? AttentionTriggered;
     public event Action? AutoMarkReadRequested;
     public event Action<string>? AgentAutoMarkReadRequested;
+    public event Action<ApprovalViewDto>? AutoApproveRequested;
 
     public DockStore()
     {
@@ -159,6 +171,85 @@ public sealed class DockStore
         SavePrefs();
         StateChanged?.Invoke();
     }
+
+    public void SetHideTrayIcon(bool hide)
+    {
+        if (HideTrayIcon == hide) return;
+        HideTrayIcon = hide;
+        SavePrefs();
+        StateChanged?.Invoke();
+    }
+
+    public void SetAntigravityStrictReview(bool strict)
+    {
+        if (AntigravityStrictReview == strict) return;
+        AntigravityStrictReview = strict;
+        SavePrefs();
+        StateChanged?.Invoke();
+    }
+
+    public void SetSkipHighRiskAck(bool skip)
+    {
+        if (SkipHighRiskAck == skip) return;
+        SkipHighRiskAck = skip;
+        SavePrefs();
+        StateChanged?.Invoke();
+    }
+
+    public void AcknowledgeFirstRunNotice()
+    {
+        if (NoticeAcknowledgedVersion >= CurrentNoticeVersion) return;
+        NoticeAcknowledgedVersion = CurrentNoticeVersion;
+        SavePrefs();
+        StateChanged?.Invoke();
+    }
+
+    public static bool CanAutoApprove(ApprovalViewDto ap)
+    {
+        if (string.Equals(ap.Category, "question", StringComparison.OrdinalIgnoreCase)) return false;
+        if (ap.Display.Questions is { Count: > 0 }) return false;
+        return ap.AllowedActions.Contains("approve_once", StringComparer.OrdinalIgnoreCase);
+    }
+
+    public static string BuildSessionAutoApproveKey(string agent, string sessionId)
+        => $"{agent}:{sessionId}";
+
+    public bool IsSessionAutoApproveEnabled(string agent, string sessionId)
+    {
+        if (string.IsNullOrWhiteSpace(agent) || string.IsNullOrWhiteSpace(sessionId)) return false;
+        return _autoApproveSessions.Contains(BuildSessionAutoApproveKey(agent, sessionId));
+    }
+
+    /// <summary>
+    /// Memory-only per-conversation auto-approval toggle (resets cleanly on restart).
+    /// When enabled, returns any currently pending non-question approvable cards in that conversation
+    /// so the caller can immediately resolve them.
+    /// </summary>
+    public List<ApprovalViewDto> SetSessionAutoApprove(string agent, string sessionId, bool enabled)
+    {
+        var immediate = new List<ApprovalViewDto>();
+        if (string.IsNullOrWhiteSpace(agent) || string.IsNullOrWhiteSpace(sessionId)) return immediate;
+        var key = BuildSessionAutoApproveKey(agent, sessionId);
+        if (!enabled)
+        {
+            if (_autoApproveSessions.Remove(key))
+            {
+                StateChanged?.Invoke();
+            }
+            return immediate;
+        }
+
+        _autoApproveSessions.Add(key);
+        immediate.AddRange(SortApprovals(_approvals.Values).Where(ap =>
+            CanAutoApprove(ap)
+            && string.Equals(ap.Agent, agent, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(ap.SessionId, sessionId, StringComparison.Ordinal)));
+        StateChanged?.Invoke();
+        return immediate;
+    }
+
+    public bool ShouldAutoApproveIncoming(ApprovalViewDto ap)
+        => CanAutoApprove(ap) && IsSessionAutoApproveEnabled(ap.Agent, ap.SessionId);
 
     public void SetSoundVolume(int percent)
     {
@@ -365,6 +456,10 @@ public sealed class DockStore
             var prefs = JsonSerializer.Deserialize<UiPrefsDto>(json);
             if (prefs is null) return;
             SoundEnabled = prefs.SoundEnabled;
+            HideTrayIcon = prefs.HideTrayIcon;
+            AntigravityStrictReview = prefs.AntigravityStrictReview;
+            SkipHighRiskAck = prefs.SkipHighRiskAck;
+            NoticeAcknowledgedVersion = prefs.NoticeAcknowledgedVersion;
             SoundVolumePercent = Math.Clamp(prefs.SoundVolumePercent, 0, 100);
             ThemeMode = prefs.ThemeMode is "light" or "dark" ? prefs.ThemeMode : "system";
             LanguageMode = Loc.IsKnownLocale(prefs.LanguageMode) ? prefs.LanguageMode : "system";
@@ -427,6 +522,10 @@ public sealed class DockStore
             var prefs = new UiPrefsDto
             {
                 SoundEnabled = SoundEnabled,
+                HideTrayIcon = HideTrayIcon,
+                AntigravityStrictReview = AntigravityStrictReview,
+                SkipHighRiskAck = SkipHighRiskAck,
+                NoticeAcknowledgedVersion = NoticeAcknowledgedVersion,
                 SoundVolumePercent = SoundVolumePercent,
                 ThemeMode = ThemeMode,
                 LanguageMode = LanguageMode,
@@ -469,11 +568,23 @@ public sealed class DockStore
         foreach (var ap in snap.Approvals)
         {
             _approvals[ap.RequestId] = ap;
+            if (ShouldAutoApproveIncoming(ap))
+            {
+                AutoApproveRequested?.Invoke(ap);
+            }
         }
+        var prevSessions = new Dictionary<string, SessionViewDto>(_sessions, StringComparer.OrdinalIgnoreCase);
         _sessions.Clear();
         foreach (var s in snap.Sessions)
         {
-            _sessions[$"{s.Agent}:{s.SessionId}"] = s;
+            var key = $"{s.Agent}:{s.SessionId}";
+            if (prevSessions.TryGetValue(key, out var prevS)
+                && (s.UnreadCompleted > prevS.UnreadCompleted
+                    || (prevS.State is "running" or "waiting" && s.State == "idle")))
+            {
+                _autoApproveSessions.Remove(BuildSessionAutoApproveKey(s.Agent, s.SessionId));
+            }
+            _sessions[key] = s;
         }
         StateChanged?.Invoke();
     }
@@ -483,6 +594,12 @@ public sealed class DockStore
         HubEpoch = evt.HubEpoch;
         // Always display incoming approvals immediately so open flyout never requires manual refresh.
         _approvals[evt.Approval.RequestId] = evt.Approval;
+        if (ShouldAutoApproveIncoming(evt.Approval))
+        {
+            AutoApproveRequested?.Invoke(evt.Approval);
+            StateChanged?.Invoke();
+            return;
+        }
         TriggerFlash(evt.Approval.Agent, FlashKind.Pending);
         StateChanged?.Invoke();
     }
@@ -566,6 +683,12 @@ public sealed class DockStore
 
         var prevErrors = prev?.UnreadErrors ?? 0;
         var prevDone = prev?.UnreadCompleted ?? 0;
+        if (evt.Session.UnreadCompleted > prevDone
+            || (prev?.State is "running" or "waiting" && evt.Session.State == "idle"))
+        {
+            // Automatically disable per-conversation auto-approve once the conversation reaches Completed.
+            _autoApproveSessions.Remove(BuildSessionAutoApproveKey(evt.Session.Agent, evt.Session.SessionId));
+        }
         if (evt.Session.State == "waiting" && prev?.State != "waiting" && evt.Session.PendingCount == 0)
         {
             TriggerFlash(evt.Session.Agent, FlashKind.Pending);

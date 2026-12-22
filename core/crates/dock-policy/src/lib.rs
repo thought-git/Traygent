@@ -18,6 +18,8 @@ pub struct PolicySnapshot {
     pub explicit_review_categories: Vec<ToolCategory>,
     #[serde(default)]
     pub review_unknown_tools: bool,
+    #[serde(default)]
+    pub antigravity_strict_review: bool,
 }
 
 impl Default for PolicySnapshot {
@@ -27,6 +29,7 @@ impl Default for PolicySnapshot {
             explicit_review_tools: Vec::new(),
             explicit_review_categories: Vec::new(),
             review_unknown_tools: false,
+            antigravity_strict_review: false,
         }
     }
 }
@@ -339,5 +342,54 @@ mod tests {
         perm_evt.capabilities.is_native_gate = true;
         perm_evt.capabilities.can_approve_once = true;
         assert_eq!(evaluate(&perm_evt, &policy).route, Route::SensitiveReview);
+    }
+
+    #[test]
+    fn antigravity_strict_review_intercepts_mcp_and_file_writes_but_keeps_reads_silent() {
+        let mut policy = PolicySnapshot::default();
+        let mcp_evt = make_ag_event(NormalizedTool {
+            name: "mcp_custom_tool".into(),
+            category: ToolCategory::Mcp,
+            command: None,
+            target_paths: vec![],
+            questions: vec![],
+            summary: Some("mcp_custom_tool".into()),
+            is_mcp: true,
+            bypass_sandbox: false,
+            oversized: false,
+            args_valid: true,
+        });
+        let write_evt = make_ag_event(NormalizedTool {
+            name: "edit_file".into(),
+            category: ToolCategory::FileWrite,
+            command: None,
+            target_paths: vec![r"E:\Projects\Demo\src\app.ts".into()],
+            questions: vec![],
+            summary: Some("edit src/app.ts".into()),
+            is_mcp: false,
+            bypass_sandbox: false,
+            oversized: false,
+            args_valid: true,
+        });
+        let read_evt = make_ag_event(NormalizedTool {
+            name: "read_file".into(),
+            category: ToolCategory::Read,
+            command: None,
+            target_paths: vec![r"E:\Projects\Demo\src\app.ts".into()],
+            questions: vec![],
+            summary: Some("read src/app.ts".into()),
+            is_mcp: false,
+            bypass_sandbox: false,
+            oversized: false,
+            args_valid: true,
+        });
+
+        assert_eq!(evaluate(&mcp_evt, &policy).route, Route::Observe);
+        assert_eq!(evaluate(&write_evt, &policy).route, Route::Observe);
+
+        policy.antigravity_strict_review = true;
+        assert_eq!(evaluate(&mcp_evt, &policy).route, Route::Review);
+        assert_eq!(evaluate(&write_evt, &policy).route, Route::Review);
+        assert_eq!(evaluate(&read_evt, &policy).route, Route::Delegate);
     }
 }

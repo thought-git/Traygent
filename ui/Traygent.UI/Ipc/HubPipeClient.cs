@@ -169,7 +169,7 @@ public sealed class HubPipeClient : IAsyncDisposable
                 await SendEnvelopeInternalAsync(pipe, "ui.hello", new
                 {
                     client_name = "Traygent.UI",
-                    client_version = "1.0.0"
+                    client_version = "1.0.1"
                 }, Guid.NewGuid().ToString(), ct).ConfigureAwait(false);
 
                 ConnectionChanged?.Invoke(true);

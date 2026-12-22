@@ -1,8 +1,8 @@
 ; Traygent Windows 11 Installer (Inno Setup 6+)
-; Build via: iscc /DAppVersion=1.0.0 /DSourceDir="..\dist\staging\core" /DOutputDir="..\dist" installer\Traygent.iss
+; Build via: iscc /DAppVersion=1.0.1 /DSourceDir="..\dist\staging\core" /DOutputDir="..\dist" installer\Traygent.iss
 
 #ifndef AppVersion
-  #define AppVersion "1.0.0"
+  #define AppVersion "1.0.1"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\dist\staging\core"
@@ -36,8 +36,8 @@ CloseApplications=yes
 RestartApplications=no
 
 [Languages]
-Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
-Name: "english"; MessagesFile: "compiler:Default.isl"
+Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"; InfoBeforeFile: "NOTICE_ZH.txt"
+Name: "english"; MessagesFile: "compiler:Default.isl"; InfoBeforeFile: "NOTICE_EN.txt"
 
 [CustomMessages]
 chinesesimplified.AutoStartTask=登录 Windows 时自动启动 Traygent

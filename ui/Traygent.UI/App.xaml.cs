@@ -74,10 +74,11 @@ public partial class App : Application
         _flyout = new QuickFlyoutWindow(_store, _pipeClient);
         _capsule = new TaskbarCapsuleWindow(_store);
         _flyout.SetCapsuleHwnd(_capsule.Hwnd);
+        _capsule.CapsuleHwndChanged += newHwnd => _flyout.SetCapsuleHwnd(newHwnd);
 
         _capsule.CapsuleClicked += (x, y, w, h, scale) =>
         {
-            _flyout.ToggleNearAnchor(x, y, w, h, scale);
+            _flyout.ToggleNearAnchor(x, y, w, h, scale, retractTaskbar: _capsule.WasOpenedFromStartMenu);
         };
         _capsule.OpenSettingsRequested += (x, y, w, h, scale) =>
         {

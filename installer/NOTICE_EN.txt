@@ -1,0 +1,31 @@
+======================================================================
+Traygent — Pre-Install Guide, Known Limitations, Security & Disclaimer
+======================================================================
+
+Thank you for installing Traygent! Please read the following before continuing:
+
+1. QUICK START & BUILDING YOUR OWN COMPONENTS
+- After launch, Traygent docks a status capsule on the left side of the Windows 11 taskbar.
+- First launch follows your Windows UI language and automatically falls back to English for non-Chinese/English systems. You can switch languages or import community locale packs in Settings at any time.
+- Core and agent bridges are decoupled: open the flyout -> Settings -> Components & Updates to install or update agent adapters (Antigravity, Codex, DeepSeek Harness, etc.).
+- Build your own `.tgcomp` packages: see `COMPONENT_SDK.md` bundled in the installation directory (or `docs/COMPONENT_SDK.md` in the repository) for full instructions on creating:
+  * Language Packs (`locale-pack`): `manifest.json` + translated `strings.json`
+  * Agent Adapters (`agent-adapter`): `manifest.json` + icon + Protocol v1 hook adapter/plugin
+  Run `dock-ctl.exe component validate <dir>` and `dock-ctl.exe component pack <dir> --out <name>.tgcomp`, then import it in Settings -> Components & Updates -> Import .tgcomp.
+
+2. KNOWN LIMITATIONS
+- Applies ONLY when Windows 11 "Automatically hide the taskbar" is enabled (no issue when the taskbar stays always visible):
+  * Hovering the bottom edge to reveal the taskbar and clicking the capsule is the standard flow (the taskbar stays expanded while you interact inside the flyout).
+  * Pressing the Win key (Start Menu) and clicking the taskbar/capsule before focusing another window triggers Windows 11 Explorer's native auto-hide retract/bounce behavior (even without Traygent running), and the taskbar retracts after the flyout opens (flyout position remains unchanged). Traygent intentionally does NOT inject into explorer.exe to preserve OS stability and Windows Update compatibility.
+- Host Agent Compatibility:
+  * Agent bridges rely on each host's public hook/plugin APIs and may require updating the corresponding adapter component after major host upgrades.
+
+3. SECURITY WARNINGS
+- Always inspect commands and target paths before approving high-risk actions (destructive commands, paths outside the workspace, sensitive locations).
+- Enabling "Skip high-risk confirmation checkbox" or per-conversation "Auto-approve all confirmations" bypasses manual per-action confirmation and carries risk of irreversible file modification or deletion. Use only in trusted workspaces.
+- Community locale packs (`locale-pack`) are static JSON; community agent adapters (`agent-adapter`) contain executable code — import only from trusted sources and verify SHA-256 hashes.
+
+4. DISCLAIMER
+This software is provided "AS IS" under the MIT License, without warranty of any kind, express or implied. In no event shall the authors or copyright holders be liable for any data loss, unintended command execution, or damages arising from the use of this software, auto-approval features, third-party AI agents, or community components.
+
+By continuing installation, you acknowledge that you have read and understood these terms.

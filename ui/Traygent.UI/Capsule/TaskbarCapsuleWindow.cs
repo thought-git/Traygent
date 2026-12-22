@@ -14,11 +14,17 @@ namespace Traygent.UI.Capsule;
 public sealed class TaskbarCapsuleWindow : IDisposable
 {
     private const string WindowClassName = "TraygentTaskbarCapsuleClass";
+    private const string HostMsgClassName = "TraygentTaskbarHostMsgClass";
     private const uint WS_POPUP = 0x80000000;
+    private const uint WS_CHILD = 0x40000000;
+    private const uint WS_VISIBLE = 0x10000000;
+    private const uint WS_CLIPSIBLINGS = 0x04000000;
     private const uint WS_EX_LAYERED = 0x00080000;
     private const uint WS_EX_TOOLWINDOW = 0x00000080;
     private const uint WS_EX_NOACTIVATE = 0x08000000;
     private const uint WS_EX_TOPMOST = 0x00000008;
+    private const int GWL_STYLE = -16;
+    private const int GWL_EXSTYLE = -20;
 
     private const uint WM_DESTROY = 0x0002;
     private const uint WM_TIMER = 0x0113;
@@ -30,15 +36,27 @@ public sealed class TaskbarCapsuleWindow : IDisposable
     private const uint WM_CAPTURECHANGED = 0x0215;
     private const uint WM_MOUSEACTIVATE = 0x0021;
     private const uint WM_APP_VSYNC_GLIDE = 0x8001;
+    private const uint WM_APP_TRAYICON = 0x8002;
+    private const uint WM_APP_ZONES_UPDATED = 0x8003;
+    private const int MA_ACTIVATE = 1;
     private const int MA_NOACTIVATE = 3;
 
     private const uint SWP_NOSIZE = 0x0001;
     private const uint SWP_NOMOVE = 0x0002;
     private const uint SWP_NOZORDER = 0x0004;
     private const uint SWP_NOACTIVATE = 0x0010;
+    private const uint SWP_FRAMECHANGED = 0x0020;
     private const uint SWP_SHOWWINDOW = 0x0040;
     private const uint SWP_NOSENDCHANGING = 0x0400;
+    private const nint HWND_TOP = 0;
     private const nint HWND_TOPMOST = -1;
+
+    private const uint NIM_ADD = 0x00000000;
+    private const uint NIM_MODIFY = 0x00000001;
+    private const uint NIM_DELETE = 0x00000002;
+    private const uint NIF_MESSAGE = 0x00000001;
+    private const uint NIF_ICON = 0x00000002;
+    private const uint NIF_TIP = 0x00000004;
     private const int SW_HIDE = 0;
     private const int SW_SHOWNOACTIVATE = 4;
     private const uint GW_HWNDPREV = 3;
@@ -76,11 +94,27 @@ public sealed class TaskbarCapsuleWindow : IDisposable
 
     private readonly DockStore _store;
     private readonly WndProcDelegate _wndProc;
+    private readonly WndProcDelegate _hostMsgWndProc;
     private readonly WinEventDelegate _winEventProc;
     private readonly WinEventDelegate _fgEventProc;
     private readonly WinEventDelegate _trayZOrderEventProc;
     private readonly uint _taskbarCreatedMsg;
     private nint _hwnd;
+    private nint _hostMsgHwnd;
+    private nint _attachedTrayHwnd;
+    private bool _isAttached;
+    private int _relX = 12;
+    private int _relY = 4;
+    private bool _isCompactMode;
+    private bool _hiddenNoSpace;
+    private bool _preferRightZone;
+    private bool _suppressNextLButtonUp;
+    private nint _trayIconHandle;
+    private bool _trayIconAdded;
+    private nint _appIconBmp;
+    private volatile TaskbarZoneMetrics? _cachedUiaZones;
+    private int _zoneProbeInFlight;
+    private long _lastZoneProbeTickMs;
     private nint _winEventHook;
     private nint _fgEventHook;
     private nint _trayCaptureHook;
@@ -124,9 +158,12 @@ public sealed class TaskbarCapsuleWindow : IDisposable
     private long _lastSoundTickMs;
     private bool _alertWakePending;
     private long _alertWakeTickMs;
+    private bool _isStartMenuForeground;
+    private long _lastStartMenuForegroundTickMs;
     private double _scale = 1.0;
     private TaskbarPlacement _cachedEnv = new(false, 0, 0, 0, false, false, false, 0, 0, 0, 0, 96, 1080);
 
+    public event Action<nint>? CapsuleHwndChanged;
     public event Action<int, int, int, int, double>? CapsuleClicked;
     public event Action<int, int, int, int, double>? OpenSettingsRequested;
     public event Action? ToggleDndRequested;
@@ -135,20 +172,26 @@ public sealed class TaskbarCapsuleWindow : IDisposable
     public event Action? ExitRequested;
 
     public nint Hwnd => _hwnd;
+    public bool WasOpenedFromStartMenu => _isStartMenuForeground
+        || (_lastStartMenuForegroundTickMs > 0 && Environment.TickCount64 - _lastStartMenuForegroundTickMs <= 450);
 
     public TaskbarCapsuleWindow(DockStore store)
     {
         _store = store;
         _wndProc = WndProc;
+        _hostMsgWndProc = HostMsgWndProc;
         _winEventProc = OnWinEventLocationChange;
         _fgEventProc = OnForegroundChanged;
         _trayZOrderEventProc = OnTrayZOrderEvent;
         _taskbarCreatedMsg = RegisterWindowMessageW("TaskbarCreated");
 
         InitGdiPlus();
+        LoadAppIconAssets();
         LoadComponentIconBitmaps();
         ComponentRegistry.Changed += OnComponentsChanged;
+        CreateHostMessageWindow();
         CreateNativeWindow();
+        SyncTrayIconVisibility();
 
         // Watch foreground switches so clicking the taskbar immediately re-asserts capsule Z-Order above Shell_TrayWnd.
         _fgEventHook = SetWinEventHook(
@@ -203,8 +246,9 @@ public sealed class TaskbarCapsuleWindow : IDisposable
             Priority = ThreadPriority.AboveNormal
         };
         vsyncThread.Start();
-        // Slow 500ms timer only for low-frequency env checks (fullscreen/theme/auto-hide toggle/Explorer recovery).
-        _ = SetTimer(_hwnd, TIMER_ENV_ID, 500, 0);
+        // Run slow 600ms env/recovery timer on _hostMsgHwnd so it survives Explorer restarts even if
+        // Windows destroys the attached WS_CHILD capsule along with the old Shell_TrayWnd.
+        _ = SetTimer(_hostMsgHwnd != 0 ? _hostMsgHwnd : _hwnd, TIMER_ENV_ID, 600, 0);
     }
 
     private void InitGdiPlus()
@@ -478,6 +522,87 @@ public sealed class TaskbarCapsuleWindow : IDisposable
         }
     }
 
+    private void LoadAppIconAssets()
+    {
+        try
+        {
+            var iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "Traygent.ico");
+            if (File.Exists(iconPath))
+            {
+                _trayIconHandle = LoadImageW(0, iconPath, 1 /* IMAGE_ICON */, 32, 32, 0x0010 /* LR_LOADFROMFILE */);
+                _appIconBmp = LoadBitmapOrIconFile(iconPath);
+            }
+        }
+        catch { }
+    }
+
+    private void CreateHostMessageWindow()
+    {
+        var hInst = GetModuleHandleW(null);
+        var wc = new WNDCLASSEXW
+        {
+            cbSize = (uint)Marshal.SizeOf<WNDCLASSEXW>(),
+            lpfnWndProc = Marshal.GetFunctionPointerForDelegate(_hostMsgWndProc),
+            hInstance = hInst,
+            lpszClassName = HostMsgClassName
+        };
+        _ = RegisterClassExW(ref wc);
+        _hostMsgHwnd = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            HostMsgClassName,
+            "Traygent Host",
+            WS_POPUP,
+            -32000, -32000, 1, 1,
+            0, 0, hInst, 0);
+    }
+
+    private void RegisterSystemTrayIcon()
+    {
+        if (_hostMsgHwnd == 0) return;
+        var nid = new NOTIFYICONDATAW
+        {
+            cbSize = (uint)Marshal.SizeOf<NOTIFYICONDATAW>(),
+            hWnd = _hostMsgHwnd,
+            uID = 1,
+            uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP,
+            uCallbackMessage = WM_APP_TRAYICON,
+            hIcon = _trayIconHandle != 0 ? _trayIconHandle : LoadIconW(0, 32512 /* IDI_APPLICATION */),
+            szTip = "Traygent"
+        };
+        if (_trayIconAdded)
+        {
+            _ = Shell_NotifyIconW(NIM_DELETE, ref nid);
+            _trayIconAdded = false;
+        }
+        _trayIconAdded = Shell_NotifyIconW(NIM_ADD, ref nid);
+    }
+
+    private void SyncTrayIconVisibility()
+    {
+        var wantVisible = !_store.HideTrayIcon || _hiddenNoSpace;
+        if (wantVisible && !_trayIconAdded)
+        {
+            RegisterSystemTrayIcon();
+        }
+        else if (!wantVisible && _trayIconAdded)
+        {
+            RemoveSystemTrayIcon();
+        }
+    }
+
+    private void RemoveSystemTrayIcon()
+    {
+        if (!_trayIconAdded || _hostMsgHwnd == 0) return;
+        var nid = new NOTIFYICONDATAW
+        {
+            cbSize = (uint)Marshal.SizeOf<NOTIFYICONDATAW>(),
+            hWnd = _hostMsgHwnd,
+            uID = 1
+        };
+        _ = Shell_NotifyIconW(NIM_DELETE, ref nid);
+        _trayIconAdded = false;
+    }
+
     private void CreateNativeWindow()
     {
         var hInst = GetModuleHandleW(null);
@@ -495,13 +620,68 @@ public sealed class TaskbarCapsuleWindow : IDisposable
             WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
             WindowClassName,
             "Traygent Capsule",
-            WS_POPUP,
+            WS_POPUP | WS_CLIPSIBLINGS,
             12, 12, 160, 40,
             0, 0, hInst, 0);
+        _isAttached = false;
+        _attachedTrayHwnd = 0;
+        CapsuleHwndChanged?.Invoke(_hwnd);
+    }
+
+    private bool TryAttachToTaskbar(nint trayHwnd)
+    {
+        if (trayHwnd == 0 || !IsWindow(trayHwnd)) return false;
+        if (_hwnd == 0 || !IsWindow(_hwnd))
+        {
+            CreateNativeWindow();
+        }
+        if (_hwnd == 0) return false;
+        if (_isAttached && _attachedTrayHwnd == trayHwnd && GetParent(_hwnd) == trayHwnd)
+        {
+            return true;
+        }
+
+        // Convert top-level WS_POPUP into WS_CHILD | WS_CLIPSIBLINGS and attach directly to Shell_TrayWnd.
+        // Verified on Windows 11 Build 26340: preserves PerMonitorV2 DPI, native 0ms DWM glide, and Win-key hit-testing.
+        var curStyle = (uint)GetWindowLongPtrW(_hwnd, GWL_STYLE);
+        var childStyle = (curStyle & ~WS_POPUP) | WS_CHILD | WS_CLIPSIBLINGS | WS_VISIBLE;
+        _ = SetWindowLongPtrW(_hwnd, GWL_STYLE, (nint)childStyle);
+
+        var curEx = (uint)GetWindowLongPtrW(_hwnd, GWL_EXSTYLE);
+        var childEx = (curEx & ~(WS_EX_TOPMOST | WS_EX_NOACTIVATE)) | WS_EX_LAYERED | WS_EX_TOOLWINDOW;
+        _ = SetWindowLongPtrW(_hwnd, GWL_EXSTYLE, (nint)childEx);
+
+        _ = SetParent(_hwnd, trayHwnd);
+        if (GetParent(_hwnd) == trayHwnd)
+        {
+            _isAttached = true;
+            _attachedTrayHwnd = trayHwnd;
+            _ = SetWindowPos(_hwnd, HWND_TOP, _relX, _relY, Math.Max(40, _widthPx), Math.Max(28, _heightPx),
+                SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            _bitmapDirty = true;
+            return true;
+        }
+
+        // Graceful fallback to Overlay WS_POPUP if SetParent fails on a non-standard shell.
+        _ = SetWindowLongPtrW(_hwnd, GWL_STYLE, (nint)((curStyle & ~WS_CHILD) | WS_POPUP));
+        _ = SetWindowLongPtrW(_hwnd, GWL_EXSTYLE, (nint)(curEx | WS_EX_TOPMOST));
+        _isAttached = false;
+        _attachedTrayHwnd = 0;
+        return false;
+    }
+
+    private (int Left, int Top, int Width, int Height, double Scale) GetLiveScreenBounds()
+    {
+        if (_hwnd != 0 && Win32Shell.TryGetWindowRectFast(_hwnd, out var rc) && rc.Right > rc.Left)
+        {
+            return (rc.Left, rc.Top, rc.Right - rc.Left, rc.Bottom - rc.Top, _scale);
+        }
+        return (_x, _y, _widthPx, _heightPx, _scale);
     }
 
     private void OnStoreChanged()
     {
+        SyncTrayIconVisibility();
         _bitmapDirty = true;
         if (_store.HasActiveFlash())
         {
@@ -525,7 +705,7 @@ public sealed class TaskbarCapsuleWindow : IDisposable
     }
 
     public (int Left, int Top, int Width, int Height, double Scale) GetAnchorBounds()
-        => (_x, _y, _widthPx, _heightPx, _scale);
+        => GetLiveScreenBounds();
 
     public void UpdatePositionAndRender(bool forceShow)
     {
@@ -542,22 +722,94 @@ public sealed class TaskbarCapsuleWindow : IDisposable
         _cachedLightTheme = Win32Shell.IsSystemLightTaskbar();
         Volatile.Write(ref _watchTrayHwnd, _cachedEnv.TrayHwnd);
         Volatile.Write(ref _watchMonitorBottom, _cachedEnv.MonitorBottom);
-        _watchAutoHide = _cachedEnv.Found && _cachedEnv.AutoHide && !_cachedEnv.IsFullscreenBusy;
-        if (_watchAutoHide)
-        {
-            _vsyncWake.Set();
-        }
+
         if (_cachedLightTheme != prevLight)
         {
             _bitmapDirty = true;
         }
-        if (_cachedEnv.TrayHwnd != 0 && _cachedEnv.TrayHwnd != prevTray)
+
+        // Recover automatically if Explorer restarted or Shell_TrayWnd handle changed.
+        if (_cachedEnv.Found && _cachedEnv.TrayHwnd != 0)
         {
-            // Direct GW_OWNER -> Shell_TrayWnd makes DWM/Win32k synchronously keep the capsule
-            // above the taskbar even when pressing the Win key (Start Menu) or using TranslucentTB.
-            Win32Shell.SetTaskbarOwner(_hwnd, attach: true);
-            InstallTrayLocationHook(_cachedEnv.TrayPid, _cachedEnv.TrayThreadId);
+            var needsAttach = !_isAttached
+                || _attachedTrayHwnd != _cachedEnv.TrayHwnd
+                || _hwnd == 0
+                || !IsWindow(_hwnd)
+                || GetParent(_hwnd) != _cachedEnv.TrayHwnd;
+
+            if (needsAttach)
+            {
+                _cachedUiaZones = null;
+                if (!TryAttachToTaskbar(_cachedEnv.TrayHwnd))
+                {
+                    Win32Shell.SetTaskbarOwner(_hwnd, attach: true);
+                }
+            }
+
+            if (_cachedEnv.TrayHwnd != prevTray)
+            {
+                InstallTrayLocationHook(_cachedEnv.TrayPid, _cachedEnv.TrayThreadId);
+            }
         }
+        else if (_isAttached && (_attachedTrayHwnd == 0 || !IsWindow(_attachedTrayHwnd)))
+        {
+            _isAttached = false;
+            _attachedTrayHwnd = 0;
+        }
+
+        // In Attached WS_CHILD mode, DWM moves the capsule synchronously with Shell_TrayWnd at 0% CPU —
+        // disable the background glide thread completely unless we fell back to Overlay mode.
+        _watchAutoHide = !_isAttached && _cachedEnv.Found && _cachedEnv.AutoHide && !_cachedEnv.IsFullscreenBusy;
+        if (_watchAutoHide)
+        {
+            _vsyncWake.Set();
+        }
+    }
+
+    private void ScheduleZoneProbe(bool force)
+    {
+        if (_disposed || _hostMsgHwnd == 0) return;
+        var env = _cachedEnv;
+        if (!env.Found || env.TrayHwnd == 0 || env.Width <= 0) return;
+        var now = Environment.TickCount64;
+        if (!force && now - _lastZoneProbeTickMs < 1500) return;
+        if (Interlocked.CompareExchange(ref _zoneProbeInFlight, 1, 0) != 0) return;
+        _lastZoneProbeTickMs = now;
+
+        var trayHwnd = env.TrayHwnd;
+        var trayLeft = env.Left;
+        var trayRight = env.Right;
+        var scale = env.Scale;
+        var msgHwnd = _hostMsgHwnd;
+
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                var scanned = Win32Shell.QueryTaskbarZonesViaUia3(trayHwnd, trayLeft, trayRight, scale);
+                if (scanned is not null && !_disposed)
+                {
+                    var prev = _cachedUiaZones;
+                    var changed = prev is null
+                        || prev.IsCenterAligned != scanned.IsCenterAligned
+                        || prev.WidgetsEnabled != scanned.WidgetsEnabled
+                        || Math.Abs(prev.WidgetsRight - scanned.WidgetsRight) > 3
+                        || Math.Abs(prev.IconsLeft - scanned.IconsLeft) > 3
+                        || Math.Abs(prev.IconsRight - scanned.IconsRight) > 3
+                        || Math.Abs(prev.TrayNotifyLeft - scanned.TrayNotifyLeft) > 3;
+                    _cachedUiaZones = scanned;
+                    if (changed && msgHwnd != 0)
+                    {
+                        _ = PostMessageW(msgHwnd, WM_APP_ZONES_UPDATED, 0, 0);
+                    }
+                }
+            }
+            catch { }
+            finally
+            {
+                Interlocked.Exchange(ref _zoneProbeInFlight, 0);
+            }
+        });
     }
 
     private void InstallTrayLocationHook(uint pid, uint tid)
@@ -621,7 +873,16 @@ public sealed class TaskbarCapsuleWindow : IDisposable
     private void OnTrayZOrderEvent(
         nint hWinEventHook, uint eventType, nint hwnd, int idObject, int idChild, uint dwEventThread, uint dwmsEventTime)
     {
-        if (!_visible || _hwnd == 0) return;
+        if (_hwnd == 0 || !_visible) return;
+        if (_isAttached)
+        {
+            // Keep our WS_CHILD at HWND_TOP among Shell_TrayWnd direct children (above DesktopWindowContentBridge).
+            if (GetWindow(_hwnd, GW_HWNDPREV) != 0)
+            {
+                _ = SetWindowPos(_hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+            return;
+        }
         EnsureAboveTaskbar(forceRaise: true);
         StartZOrderGuard(120);
     }
@@ -637,14 +898,49 @@ public sealed class TaskbarCapsuleWindow : IDisposable
             _store.ClearAttentionForAgent(focusedAgent);
         }
 
-        if (!_visible || _hwnd == 0) return;
-        var isShellTrigger = hwnd == _cachedEnv.TrayHwnd
+        // Track whether Start Menu / Search overlay was active right before a capsule click
+        // so Win-key opens let Start Menu + taskbar retract cleanly while hover opens hold taskbar open.
+        if (hwnd != 0)
+        {
+            if (Win32Shell.IsStartOrSearchOverlayWindow(hwnd))
+            {
+                _isStartMenuForeground = true;
+                _lastStartMenuForegroundTickMs = Environment.TickCount64;
+            }
+            else if (!Win32Shell.IsTaskbarWindow(hwnd))
+            {
+                _isStartMenuForeground = false;
+                _lastStartMenuForegroundTickMs = 0;
+            }
+        }
+
+        if (_hwnd == 0) return;
+        var isShellTrigger = hwnd == 0
+            || hwnd == _cachedEnv.TrayHwnd
             || (_cachedEnv.TrayThreadId != 0 && dwEventThread == _cachedEnv.TrayThreadId)
             || Win32Shell.IsShellOverlayWindow(hwnd);
+
+        if (_isAttached)
+        {
+            if (isShellTrigger)
+            {
+                if (_cachedEnv.IsFullscreenBusy || !_visible)
+                {
+                    RefreshShellEnvironment();
+                    SyncPositionFast(forceShow: false);
+                }
+                if (GetWindow(_hwnd, GW_HWNDPREV) != 0)
+                {
+                    _ = SetWindowPos(_hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                }
+                ScheduleZoneProbe(force: false);
+            }
+            return;
+        }
+
+        if (!_visible) return;
         if (isShellTrigger)
         {
-            // Direct GW_OWNER == Shell_TrayWnd keeps capsule above taskbar synchronously;
-            // only verify Z-order if actually covered (avoid hammering SetWindowPos during slide).
             EnsureAboveTaskbar(forceRaise: false);
             StartZOrderGuard(300);
             StartGlideChase(350);
@@ -814,9 +1110,15 @@ public sealed class TaskbarCapsuleWindow : IDisposable
     /// </summary>
     private void SyncPositionFast(bool forceShow)
     {
-        if (_hwnd == 0) return;
+        if (_hwnd == 0 || !IsWindow(_hwnd)) return;
 
         var env = _cachedEnv;
+        if (_isAttached && env.Found && env.TrayHwnd != 0)
+        {
+            SyncAttachedPosition(env, forceShow);
+            return;
+        }
+
         if (env.IsFullscreenBusy && !_store.FlyoutVisible)
         {
             if (_visible)
@@ -1124,7 +1426,6 @@ public sealed class TaskbarCapsuleWindow : IDisposable
                 }
             }
 
-            var ptDst = new Win32Shell.POINT { X = _x, Y = _y };
             var ptSrc = new Win32Shell.POINT { X = 0, Y = 0 };
             var size = new Win32Shell.SIZE { Cx = _widthPx, Cy = _heightPx };
             var blend = new BLENDFUNCTION
@@ -1135,7 +1436,16 @@ public sealed class TaskbarCapsuleWindow : IDisposable
                 AlphaFormat = AC_SRC_ALPHA
             };
 
-            _ = UpdateLayeredWindow(_hwnd, screenDc, ref ptDst, ref size, _surfaceDc, ref ptSrc, 0, ref blend, ULW_ALPHA);
+            if (_isAttached)
+            {
+                // Update WS_CHILD layered pixels in-place (NULL pptDst preserves parent-relative SetWindowPos coordinates).
+                _ = UpdateLayeredWindowInPlace(_hwnd, screenDc, 0, ref size, _surfaceDc, ref ptSrc, 0, ref blend, ULW_ALPHA);
+            }
+            else
+            {
+                var ptDst = new Win32Shell.POINT { X = _x, Y = _y };
+                _ = UpdateLayeredWindow(_hwnd, screenDc, ref ptDst, ref size, _surfaceDc, ref ptSrc, 0, ref blend, ULW_ALPHA);
+            }
         }
         finally
         {
@@ -1175,6 +1485,12 @@ public sealed class TaskbarCapsuleWindow : IDisposable
         {
             var border = light ? 0x28000000u : 0x30FFFFFFu;
             StrokeRoundRect(g, 0.5f * s, 0.5f * s, _widthPx - 1f * s, _heightPx - 1f * s, 8f * s, border, 1f * s);
+        }
+
+        if (_isCompactMode)
+        {
+            DrawCompactBadgeContents(g, s, light, nowMs);
+            return;
         }
 
         var summaries = _store.GetCapsuleSummaries();
@@ -1330,6 +1646,22 @@ public sealed class TaskbarCapsuleWindow : IDisposable
 
             case WM_LBUTTONDOWN:
                 {
+                    var fg = Win32Shell.GetCurrentForegroundWindow();
+                    if (Win32Shell.IsStartOrSearchOverlayWindow(fg))
+                    {
+                        _isStartMenuForeground = true;
+                        _lastStartMenuForegroundTickMs = Environment.TickCount64;
+                    }
+                    if (_isCompactMode || fg == 0 || Win32Shell.IsShellOverlayWindow(fg))
+                    {
+                        _dragSlot = -1;
+                        _isDragging = false;
+                        _suppressNextLButtonUp = true;
+                        var b = GetLiveScreenBounds();
+                        CapsuleClicked?.Invoke(b.Left, b.Top, b.Width, b.Height, b.Scale);
+                        return 0;
+                    }
+                    _suppressNextLButtonUp = false;
                     var localX = (short)(lParam.ToInt64() & 0xFFFF);
                     _dragSlot = HitTestAgentSlot(localX);
                     _dragStartX = localX;
@@ -1395,6 +1727,11 @@ public sealed class TaskbarCapsuleWindow : IDisposable
 
             case WM_LBUTTONUP:
                 {
+                    if (_suppressNextLButtonUp)
+                    {
+                        _suppressNextLButtonUp = false;
+                        return 0;
+                    }
                     var wasDragging = _isDragging;
                     var hadCapture = _dragSlot >= 0;
                     _dragSlot = -1;
@@ -1410,7 +1747,8 @@ public sealed class TaskbarCapsuleWindow : IDisposable
                         RenderLayeredBitmap();
                         return 0;
                     }
-                    CapsuleClicked?.Invoke(_x, _y, _widthPx, _heightPx, _scale);
+                    var b = GetLiveScreenBounds();
+                    CapsuleClicked?.Invoke(b.Left, b.Top, b.Width, b.Height, b.Scale);
                     return 0;
                 }
 
@@ -1480,10 +1818,306 @@ public sealed class TaskbarCapsuleWindow : IDisposable
         return DefWindowProcW(hwnd, msg, wParam, lParam);
     }
 
+    private void SyncAttachedPosition(TaskbarPlacement env, bool forceShow)
+    {
+        var trayLeft = env.Left;
+        var trayRight = env.Right;
+        var trayTop = env.Top;
+        var trayHeight = env.Height;
+        var trayVisible = env.IsVisibleOnScreen;
+
+        if (Win32Shell.TryGetWindowRectFast(env.TrayHwnd, out var liveRc))
+        {
+            trayLeft = liveRc.Left;
+            trayRight = liveRc.Right;
+            trayTop = liveRc.Top;
+            trayHeight = liveRc.Bottom - liveRc.Top;
+            var retractThresholdPx = Math.Max(3, (int)Math.Round(2.5 * env.Scale));
+            trayVisible = !env.AutoHide || (env.MonitorBottom - liveRc.Top) > retractThresholdPx;
+        }
+
+        if (trayVisible)
+        {
+            _alertWakePending = false;
+        }
+        else
+        {
+            if (_hovered && !_isDragging)
+            {
+                _hovered = false;
+                _trackingLeave = false;
+                _bitmapDirty = true;
+            }
+            if (_alertWakePending && env.AutoHide && !_store.FlyoutVisible && !env.IsFullscreenBusy)
+            {
+                if (Environment.TickCount64 - _alertWakeTickMs >= 160)
+                {
+                    _alertWakePending = false;
+                    _ = Win32Shell.HoldTaskbarOpen();
+                }
+            }
+        }
+
+        if (_hovered && !_isDragging && !IsCursorInsideCapsule())
+        {
+            _hovered = false;
+            _trackingLeave = false;
+            _bitmapDirty = true;
+        }
+
+        if (_renderedFlyoutVisible != _store.FlyoutVisible)
+        {
+            _bitmapDirty = true;
+        }
+
+        var justEmerged = trayVisible && !_wasTrayVisible;
+        _wasTrayVisible = trayVisible;
+        if (justEmerged)
+        {
+            ScheduleZoneProbe(force: true);
+        }
+
+        var newScale = env.Scale;
+        var slotCount = Math.Max(1, _store.AgentOrder.Count);
+        var fullW = Math.Max(88, (int)Math.Round((slotCount * 38 + 62) * newScale));
+        var compactW = Math.Max(38, (int)Math.Round(46 * newScale));
+        var newH = Math.Max(28, (int)Math.Round(40 * newScale));
+
+        var zones = _cachedUiaZones ?? Win32Shell.QueryTaskbarZonesFallback(env.TrayHwnd, trayLeft, trayRight, newScale);
+        var (targetRelX, wantCompact, noSpace) = ComputeAttachedHorizontalSlot(zones, trayLeft, trayRight, fullW, compactW, newScale);
+
+        if (noSpace)
+        {
+            var wasHidden = _hiddenNoSpace;
+            _hiddenNoSpace = true;
+            if (!wasHidden) SyncTrayIconVisibility();
+            if (_visible)
+            {
+                _ = ShowWindow(_hwnd, SW_HIDE);
+                _visible = false;
+            }
+            return;
+        }
+        if (_hiddenNoSpace)
+        {
+            _hiddenNoSpace = false;
+            SyncTrayIconVisibility();
+        }
+
+        var targetW = wantCompact ? compactW : fullW;
+        var targetRelY = Math.Max(0, (Math.Max(trayHeight, newH) - newH) / 2);
+
+        var sizeChanged = _isCompactMode != wantCompact || _isEdgeFallback || targetW != _widthPx || newH != _heightPx || Math.Abs(newScale - _scale) > 0.001;
+        if (sizeChanged)
+        {
+            _isCompactMode = wantCompact;
+            _isEdgeFallback = false;
+            _scale = newScale;
+            _widthPx = targetW;
+            _heightPx = newH;
+            _bitmapDirty = true;
+        }
+
+        // Apply 4px horizontal deadband so minor icon-spacing fluctuations never cause jitter.
+        var posChanged = Math.Abs(targetRelX - _relX) >= 4 || targetRelY != _relY || !_hasInitialPos;
+        if (posChanged)
+        {
+            _relX = targetRelX;
+            _relY = targetRelY;
+            _hasInitialPos = true;
+        }
+        _x = trayLeft + _relX;
+        _y = trayTop + _relY;
+
+        if (!_visible)
+        {
+            _bitmapDirty = false;
+            _visible = true;
+            _ = SetWindowPos(_hwnd, HWND_TOP, _relX, _relY, _widthPx, _heightPx, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            RenderLayeredBitmap();
+        }
+        else if (posChanged || sizeChanged)
+        {
+            _bitmapDirty = false;
+            _ = SetWindowPos(_hwnd, HWND_TOP, _relX, _relY, _widthPx, _heightPx, SWP_NOACTIVATE);
+            RenderLayeredBitmap();
+        }
+        else
+        {
+            if (trayVisible && GetWindow(_hwnd, GW_HWNDPREV) != 0)
+            {
+                _ = SetWindowPos(_hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+            if (_bitmapDirty)
+            {
+                _bitmapDirty = false;
+                RenderLayeredBitmap();
+            }
+        }
+    }
+
+    private (int RelX, bool Compact, bool HideNoSpace) ComputeAttachedHorizontalSlot(
+        TaskbarZoneMetrics zones, int trayLeft, int trayRight, int fullW, int compactW, double scale)
+    {
+        var edgeMargin = (int)Math.Round(12 * scale);
+        var pad = (int)Math.Round(10 * scale);
+        var hysteresis = (int)Math.Round(16 * scale);
+
+        var leftZoneStart = zones.IsCenterAligned && zones.WidgetsRight > trayLeft
+            ? (zones.WidgetsRight - trayLeft) + pad
+            : edgeMargin;
+        var leftZoneEnd = zones.IsCenterAligned
+            ? (zones.IconsLeft - trayLeft) - pad
+            : 0;
+        var leftAvail = Math.Max(0, leftZoneEnd - leftZoneStart);
+
+        var rightZoneStart = Math.Max(edgeMargin, (zones.IconsRight - trayLeft) + pad);
+        var rightZoneEnd = Math.Max(rightZoneStart, (zones.TrayNotifyLeft - trayLeft) - pad);
+        var rightAvail = Math.Max(0, rightZoneEnd - rightZoneStart);
+
+        // Apply hysteresis if currently in right zone so boundary widths don't bounce back and forth.
+        if (_preferRightZone && rightAvail >= fullW && leftAvail < fullW + hysteresis)
+        {
+            return (rightZoneEnd - fullW, false, false);
+        }
+
+        // Level 1: Full capsule on left side (at left edge if Widgets off, right after Widgets if Widgets on).
+        if (leftAvail >= fullW)
+        {
+            _preferRightZone = false;
+            return (leftZoneStart, false, false);
+        }
+
+        // Level 2: Full capsule in right gap between main icons and System Tray (also handles Left-aligned taskbar cleanly).
+        if (rightAvail >= fullW)
+        {
+            _preferRightZone = true;
+            return (rightZoneEnd - fullW, false, false);
+        }
+
+        // Level 3: Compact single-icon status badge when full capsule cannot fit on either side.
+        if (leftAvail >= compactW)
+        {
+            _preferRightZone = false;
+            return (leftZoneStart, true, false);
+        }
+        if (rightAvail >= compactW)
+        {
+            _preferRightZone = true;
+            return (rightZoneEnd - compactW, true, false);
+        }
+
+        // Level 4: Zero unobstructed space -> hide overlay cleanly; System Tray icon remains always accessible.
+        return (edgeMargin, true, true);
+    }
+
+    private void DrawCompactBadgeContents(nint g, float s, bool light, long nowMs)
+    {
+        var pending = _store.TotalPendingCount;
+        var hasFlash = _store.HasActiveFlash();
+        if (hasFlash)
+        {
+            var phase = 0.5 + 0.5 * Math.Sin((nowMs % 1400) / 1400.0 * Math.PI * 2.0);
+            var alpha = (uint)Math.Clamp((int)Math.Round((light ? 26 : 36) + phase * (light ? 30 : 40)), 20, 92);
+            var tint = (alpha << 24) | 0x00FF9F43u;
+            FillRoundRect(g, 2f * s, 3f * s, _widthPx - 4f * s, _heightPx - 6f * s, 6f * s, tint);
+        }
+
+        var icoSize = 22f * s;
+        var ix = (_widthPx - icoSize) / 2f;
+        var iy = (_heightPx - icoSize) / 2f;
+        if (_appIconBmp != 0)
+        {
+            _ = GdipDrawImageRect(g, _appIconBmp, ix, iy, icoSize, icoSize);
+        }
+        else
+        {
+            FillRoundRect(g, ix, iy, icoSize, icoSize, 5f * s, 0xFF38BDF8u);
+            DrawCenteredText(g, "T", ix, iy, icoSize, icoSize, 12f * s, 0xFFFFFFFFu);
+        }
+
+        if (pending > 0)
+        {
+            var badge = pending > 9 ? "9+" : pending.ToString();
+            var bw = (badge.Length > 1 ? 18f : 15f) * s;
+            var bh = 15f * s;
+            var bx = _widthPx - bw - 2f * s;
+            var by = 2f * s;
+            FillRoundRect(g, bx, by, bw, bh, bh / 2f, 0xFFFF6B35u);
+            DrawCenteredText(g, badge, bx, by, bw, bh, 9.5f * s, 0xFFFFFFFFu);
+        }
+        else if (hasFlash)
+        {
+            var d = 8f * s;
+            FillEllipse(g, _widthPx - d - 4f * s, _heightPx - d - 4f * s, d, d, 0xFF51D594u);
+        }
+    }
+
+    private nint HostMsgWndProc(nint hwnd, uint msg, nint wParam, nint lParam)
+    {
+        if (msg == _taskbarCreatedMsg && _taskbarCreatedMsg != 0)
+        {
+            SyncTrayIconVisibility();
+            UpdatePositionAndRender(forceShow: false);
+            return 0;
+        }
+        switch (msg)
+        {
+            case WM_TIMER:
+                if ((uint)wParam == TIMER_ENV_ID)
+                {
+                    RefreshShellEnvironment();
+                    SyncPositionFast(forceShow: false);
+                    if (_cachedEnv.IsVisibleOnScreen)
+                    {
+                        ScheduleZoneProbe(force: false);
+                    }
+                }
+                return 0;
+
+            case WM_APP_ZONES_UPDATED:
+                SyncPositionFast(forceShow: false);
+                return 0;
+
+            case WM_APP_TRAYICON:
+                {
+                    var mouseMsg = (uint)(lParam.ToInt64() & 0xFFFF);
+                    if (mouseMsg == WM_LBUTTONUP)
+                    {
+                        if (_visible && !_hiddenNoSpace)
+                        {
+                            var b = GetLiveScreenBounds();
+                            CapsuleClicked?.Invoke(b.Left, b.Top, b.Width, b.Height, b.Scale);
+                        }
+                        else
+                        {
+                            _ = GetCursorPos(out var pt);
+                            var anchorY = _cachedEnv.Found ? _cachedEnv.MonitorBottom - Math.Max(40, _cachedEnv.Height) : pt.Y;
+                            CapsuleClicked?.Invoke(pt.X - (int)Math.Round(204 * _scale), anchorY, 40, 40, _scale);
+                        }
+                    }
+                    else if (mouseMsg == WM_RBUTTONUP)
+                    {
+                        ShowContextMenu();
+                    }
+                    return 0;
+                }
+
+            case WM_DESTROY:
+                _ = KillTimer(hwnd, TIMER_ENV_ID);
+                return 0;
+        }
+        return DefWindowProcW(hwnd, msg, wParam, lParam);
+    }
+
     private bool IsCursorInsideCapsule()
     {
-        if (!_visible || _widthPx <= 0 || _heightPx <= 0) return false;
+        if (!_visible || _hwnd == 0 || _widthPx <= 0 || _heightPx <= 0) return false;
         if (!GetCursorPos(out var pt)) return false;
+        if (Win32Shell.TryGetWindowRectFast(_hwnd, out var rc))
+        {
+            return pt.X >= rc.Left && pt.X < rc.Right && pt.Y >= rc.Top && pt.Y < rc.Bottom;
+        }
         return pt.X >= _x && pt.X < _x + _widthPx && pt.Y >= _y && pt.Y < _y + _heightPx;
     }
 
@@ -1529,12 +2163,22 @@ public sealed class TaskbarCapsuleWindow : IDisposable
             _ = AppendMenuW(menu, 0, MENU_EXIT, Loc.T("menu.exit"));
 
             _ = GetCursorPos(out var pt);
-            _ = SetForegroundWindow(_hwnd);
-            var cmd = TrackPopupMenu(menu, 0x0100 /* TPM_RETURNCMD */, pt.X, pt.Y, 0, _hwnd, 0);
+            var menuOwner = _hostMsgHwnd != 0 ? _hostMsgHwnd : _hwnd; _ = SetForegroundWindow(menuOwner);
+            var cmd = TrackPopupMenu(menu, 0x0100 /* TPM_RETURNCMD */, pt.X, pt.Y, 0, menuOwner, 0);
             switch (cmd)
             {
-                case MENU_OPEN: CapsuleClicked?.Invoke(_x, _y, _widthPx, _heightPx, _scale); break;
-                case MENU_SETTINGS: OpenSettingsRequested?.Invoke(_x, _y, _widthPx, _heightPx, _scale); break;
+                case MENU_OPEN:
+                    {
+                        var b = GetLiveScreenBounds();
+                        CapsuleClicked?.Invoke(b.Left, b.Top, b.Width, b.Height, b.Scale);
+                        break;
+                    }
+                case MENU_SETTINGS:
+                    {
+                        var b = GetLiveScreenBounds();
+                        OpenSettingsRequested?.Invoke(b.Left, b.Top, b.Width, b.Height, b.Scale);
+                        break;
+                    }
                 case MENU_DND: ToggleDndRequested?.Invoke(); break;
                 case MENU_SOUND: _store.SetSoundEnabled(!_store.SoundEnabled); break;
                 case MENU_VOL_25: _store.SetSoundVolume(25); Win32Shell.PlayNotificationSound(); break;
@@ -1582,11 +2226,27 @@ public sealed class TaskbarCapsuleWindow : IDisposable
             _ = UnhookWinEvent(_fgEventHook);
             _fgEventHook = 0;
         }
+        RemoveSystemTrayIcon();
         if (_hwnd != 0)
         {
-            Win32Shell.SetTaskbarOwner(_hwnd, attach: false);
+            if (!_isAttached) Win32Shell.SetTaskbarOwner(_hwnd, attach: false);
             _ = DestroyWindow(_hwnd);
             _hwnd = 0;
+        }
+        if (_hostMsgHwnd != 0)
+        {
+            _ = DestroyWindow(_hostMsgHwnd);
+            _hostMsgHwnd = 0;
+        }
+        if (_trayIconHandle != 0)
+        {
+            _ = DestroyIcon(_trayIconHandle);
+            _trayIconHandle = 0;
+        }
+        if (_appIconBmp != 0)
+        {
+            _ = GdipDisposeImage(_appIconBmp);
+            _appIconBmp = 0;
         }
         ComponentRegistry.Changed -= OnComponentsChanged;
         ReleaseOffscreenSurface();
@@ -1859,9 +2519,48 @@ public sealed class TaskbarCapsuleWindow : IDisposable
     [DllImport("user32.dll")]
     private static extern int ReleaseDC(nint hWnd, nint hDC);
 
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct NOTIFYICONDATAW
+    {
+        public uint cbSize;
+        public nint hWnd;
+        public uint uID;
+        public uint uFlags;
+        public uint uCallbackMessage;
+        public nint hIcon;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+        public string szTip;
+    }
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool Shell_NotifyIconW(uint dwMessage, ref NOTIFYICONDATAW lpData);
+
+    [DllImport("user32.dll")]
+    private static extern nint LoadIconW(nint hInstance, nint lpIconName);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindow(nint hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern nint SetParent(nint hWndChild, nint hWndNewParent);
+
+    [DllImport("user32.dll")]
+    private static extern nint GetParent(nint hWnd);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
+    private static extern nint GetWindowLongPtrW(nint hWnd, int nIndex);
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")]
+    private static extern nint SetWindowLongPtrW(nint hWnd, int nIndex, nint dwNewLong);
+
     [DllImport("user32.dll")]
     private static extern bool UpdateLayeredWindow(
         nint hwnd, nint hdcDst, ref Win32Shell.POINT pptDst, ref Win32Shell.SIZE psize,
+        nint hdcSrc, ref Win32Shell.POINT pptSrc, uint crKey, ref BLENDFUNCTION pblend, uint dwFlags);
+
+    [DllImport("user32.dll", EntryPoint = "UpdateLayeredWindow")]
+    private static extern bool UpdateLayeredWindowInPlace(
+        nint hwnd, nint hdcDst, nint pptDst, ref Win32Shell.SIZE psize,
         nint hdcSrc, ref Win32Shell.POINT pptSrc, uint crKey, ref BLENDFUNCTION pblend, uint dwFlags);
 
     [DllImport("user32.dll")]

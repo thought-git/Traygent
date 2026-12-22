@@ -3,7 +3,7 @@
   "kind": "agent-adapter",
   "id": "codex",
   "display_name": "Codex",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "Traygent Official",
   "trust_tier": "official",
   "description": "OpenAI Codex PermissionRequest / PreToolUse / Stop bridge component",

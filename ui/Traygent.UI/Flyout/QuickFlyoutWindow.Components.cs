@@ -113,6 +113,7 @@ public sealed partial class QuickFlyoutWindow
         HistoryView.Visibility = Visibility.Collapsed;
         SettingsView.Visibility = Visibility.Collapsed;
         AlertSettingsView.Visibility = Visibility.Collapsed;
+        NoticeView.Visibility = Visibility.Collapsed;
         ComponentsView.Visibility = Visibility.Visible;
 
         UpdateCompTabStyles();

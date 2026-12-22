@@ -3,7 +3,7 @@
   "kind": "agent-adapter",
   "id": "deepseek_harness",
   "display_name": "DeepSeek Harness",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "Traygent Official",
   "trust_tier": "official",
   "description": "DeepSeek Harness Cordis native plugin bridge component",

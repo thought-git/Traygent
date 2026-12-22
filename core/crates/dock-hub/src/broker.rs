@@ -122,6 +122,8 @@ pub struct ApprovalBroker {
     ui_clients: HashMap<u64, mpsc::Sender<Envelope>>,
     sessions: SessionReducer,
     history: HistoryStore,
+    prefs_path: Option<PathBuf>,
+    last_prefs_mtime: Option<std::time::SystemTime>,
 }
 
 impl ApprovalBroker {
@@ -130,8 +132,12 @@ impl ApprovalBroker {
         rx: mpsc::Receiver<BrokerCmd>,
         shutdown_rx: watch::Receiver<bool>,
     ) -> Self {
+        let prefs_path = cfg
+            .history_dir
+            .as_ref()
+            .and_then(|d| d.parent().map(|p| p.join("ui-prefs.json")));
         let history = HistoryStore::open(cfg.history_dir.clone(), cfg.history_retention_days);
-        Self {
+        let mut broker = Self {
             hub_epoch: Uuid::new_v4().to_string(),
             seq: 0,
             cfg,
@@ -142,7 +148,11 @@ impl ApprovalBroker {
             ui_clients: HashMap::new(),
             sessions: SessionReducer::default(),
             history,
-        }
+            prefs_path,
+            last_prefs_mtime: None,
+        };
+        broker.sync_policy_from_prefs();
+        broker
     }
 
     pub fn hub_epoch(&self) -> &str {
@@ -326,11 +336,43 @@ impl ApprovalBroker {
         }
     }
 
+    fn sync_policy_from_prefs(&mut self) {
+        let Some(path) = &self.prefs_path else {
+            return;
+        };
+        let Ok(meta) = std::fs::metadata(path) else {
+            return;
+        };
+        let Ok(mtime) = meta.modified() else {
+            return;
+        };
+        if self.last_prefs_mtime == Some(mtime) {
+            return;
+        }
+        self.last_prefs_mtime = Some(mtime);
+        let Ok(raw) = std::fs::read_to_string(path) else {
+            return;
+        };
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            return;
+        };
+        if let Some(strict) = val
+            .get("AntigravityStrictReview")
+            .or_else(|| val.get("antigravity_strict_review"))
+            .and_then(|v| v.as_bool())
+            && self.cfg.policy.antigravity_strict_review != strict
+        {
+            self.cfg.policy.antigravity_strict_review = strict;
+            self.cfg.policy.revision += 1;
+        }
+    }
+
     fn on_submit_hook(
         &mut self,
         submit: HookSubmitPayload,
         reply: oneshot::Sender<HookSubmissionReply>,
     ) {
+        self.sync_policy_from_prefs();
         let now = monotonic_tick_ms();
         let eval = evaluate(&submit.event, &self.cfg.policy);
 

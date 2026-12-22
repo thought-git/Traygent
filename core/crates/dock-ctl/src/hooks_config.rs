@@ -9,7 +9,7 @@ pub const TRAYGENT_HOOK_KEY: &str = "traygent";
 pub fn render_antigravity_plugin_json() -> Value {
     json!({
         "name": "traygent",
-        "version": "1.0.0",
+        "version": "1.0.1",
         "description": "Traygent Windows 11 taskbar status and quick approval bridge"
     })
 }

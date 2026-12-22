@@ -20,12 +20,23 @@ public sealed record TaskbarPlacement(
     int Right,
     int Bottom,
     uint Dpi,
-    int MonitorBottom)
+    int MonitorBottom,
+    int MonitorLeft = 0,
+    int MonitorRight = 1920)
 {
     public int Width => Right - Left;
     public int Height => Bottom - Top;
     public double Scale => Dpi > 0 ? Dpi / 96.0 : 1.0;
 }
+
+public sealed record TaskbarZoneMetrics(
+    bool IsCenterAligned,
+    bool WidgetsEnabled,
+    int WidgetsRight,
+    int IconsLeft,
+    int IconsRight,
+    int TrayNotifyLeft,
+    bool FromUia);
 
 public static class Win32Shell
 {
@@ -109,6 +120,38 @@ public static class Win32Shell
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern nint FindWindowW(string lpClassName, string? lpWindowName);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern nint FindWindowExW(nint hWndParent, nint hWndChildAfter, string? lpszClass, string? lpszWindow);
+
+    [DllImport("user32.dll")]
+    private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+
+    [DllImport("user32.dll")]
+    private static extern bool BringWindowToTop(nint hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern nint SetFocus(nint hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool AllowSetForegroundWindow(uint dwProcessId);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct GUITHREADINFO
+    {
+        public uint cbSize;
+        public uint flags;
+        public nint hwndActive;
+        public nint hwndFocus;
+        public nint hwndCapture;
+        public nint hwndMenuOwner;
+        public nint hwndMoveSize;
+        public nint hwndCaret;
+        public RECT rcCaret;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool GetGUIThreadInfo(uint idThread, ref GUITHREADINFO lpgui);
 
     [DllImport("user32.dll")]
     private static extern bool GetWindowRect(nint hWnd, out RECT lpRect);
@@ -400,11 +443,21 @@ public static class Win32Shell
     /// Windows 11 Explorer checks direct GW_OWNER == Shell_TrayWnd to keep an auto-hide taskbar
     /// expanded while a taskbar-associated flyout or dialog owns foreground focus.
     /// </summary>
-    public static void SetTaskbarOwner(nint hwnd, bool attach)
+    public static bool SetTaskbarOwner(nint hwnd, bool attach)
     {
-        if (hwnd == 0) return;
+        if (hwnd == 0) return false;
         var owner = attach ? FindWindowW("Shell_TrayWnd", null) : 0;
         _ = SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, owner);
+        return attach
+            ? (owner != 0 && GetWindow(hwnd, GW_OWNER) == owner)
+            : GetWindow(hwnd, GW_OWNER) == 0;
+    }
+
+    public static bool IsOwnedByTaskbar(nint hwnd)
+    {
+        if (hwnd == 0) return false;
+        var tray = FindWindowW("Shell_TrayWnd", null);
+        return tray != 0 && GetWindow(hwnd, GW_OWNER) == tray;
     }
 
     public static bool IsForegroundOwnedByTaskbar()
@@ -417,13 +470,12 @@ public static class Win32Shell
     }
 
     /// <summary>
-    /// Returns true if hwnd belongs to a Windows 11 Shell overlay that raises Shell_TrayWnd
-    /// (Start Menu, Search, Quick Settings / Notification Center).
+    /// Returns true if hwnd belongs to a Windows 11 Start Menu / Search / Shell Experience overlay
+    /// (excluding Shell_TrayWnd itself).
     /// </summary>
-    public static bool IsShellOverlayWindow(nint hwnd)
+    public static bool IsStartOrSearchOverlayWindow(nint hwnd)
     {
         if (hwnd == 0) return false;
-        if (IsTaskbarWindow(hwnd)) return true;
         _ = GetWindowThreadProcessId(hwnd, out var pid);
         if (pid == 0) return false;
         var fullPath = GetProcessExeFullPath(pid);
@@ -432,6 +484,17 @@ public static class Win32Shell
         return exe.Equals("StartMenuExperienceHost.exe", StringComparison.OrdinalIgnoreCase)
             || exe.Equals("SearchHost.exe", StringComparison.OrdinalIgnoreCase)
             || exe.Equals("ShellExperienceHost.exe", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Returns true if hwnd belongs to a Windows 11 Shell overlay that raises Shell_TrayWnd
+    /// (Start Menu, Search, Quick Settings / Notification Center).
+    /// </summary>
+    public static bool IsShellOverlayWindow(nint hwnd)
+    {
+        if (hwnd == 0) return false;
+        if (IsTaskbarWindow(hwnd)) return true;
+        return IsStartOrSearchOverlayWindow(hwnd);
     }
 
     private static T RunWithTaskbarOwnedDialog<T>(nint ownerHwnd, Func<T> showDialog)
@@ -840,6 +903,13 @@ public static class Win32Shell
         catch { return false; }
     }
 
+    public static bool IsOwnProcessWindow(nint hwnd)
+    {
+        if (hwnd == 0) return false;
+        _ = GetWindowThreadProcessId(hwnd, out var pid);
+        return pid != 0 && pid == (uint)Environment.ProcessId;
+    }
+
     public static TaskbarPlacement QueryTaskbarPlacement()
     {
         var abd = new APPBARDATA { cbSize = Marshal.SizeOf<APPBARDATA>() };
@@ -848,12 +918,15 @@ public static class Win32Shell
 
         _ = SHQueryUserNotificationState(out var qns);
         // 2=QUNS_BUSY, 3=QUNS_RUNNING_D3D_FULL_SCREEN, 4=QUNS_PRESENTATION_MODE
-        var fullscreenBusy = qns is 2 or 3 or 4;
+        // Never treat as fullscreen-busy while the user has explicitly summoned Start/Search/Taskbar.
+        var fg = GetForegroundWindow();
+        var shellOverlayActive = fg == 0 || IsShellOverlayWindow(fg) || IsOwnProcessWindow(fg);
+        var fullscreenBusy = (qns is 2 or 3 or 4) && !shellOverlayActive;
 
         var tray = FindWindowW("Shell_TrayWnd", null);
         if (tray == 0 || !GetWindowRect(tray, out var rc))
         {
-            return new TaskbarPlacement(false, 0, 0, 0, autoHide, false, fullscreenBusy, 0, 0, 0, 0, 96, 1080);
+            return new TaskbarPlacement(false, 0, 0, 0, autoHide, false, fullscreenBusy, 0, 0, 0, 0, 96, 1080, 0, 1920);
         }
 
         var trayTid = GetWindowThreadProcessId(tray, out var trayPid);
@@ -861,6 +934,8 @@ public static class Win32Shell
         if (dpi == 0) dpi = 96;
 
         var monBottom = rc.Bottom;
+        var monLeft = rc.Left;
+        var monRight = rc.Right;
         var hMon = MonitorFromWindow(tray, 2 /* MONITOR_DEFAULTTONEAREST */);
         if (hMon != 0)
         {
@@ -868,6 +943,8 @@ public static class Win32Shell
             if (GetMonitorInfoW(hMon, ref mi))
             {
                 monBottom = mi.rcMonitor.Bottom;
+                monLeft = mi.rcMonitor.Left;
+                monRight = mi.rcMonitor.Right;
             }
         }
 
@@ -887,7 +964,9 @@ public static class Win32Shell
             rc.Right,
             rc.Bottom,
             dpi,
-            monBottom);
+            monBottom,
+            monLeft,
+            monRight);
     }
 
     public static bool TryGetWindowRectFast(nint hwnd, out RECT rect)
@@ -902,6 +981,275 @@ public static class Win32Shell
 
     public static bool TrySetForeground(nint hwnd)
         => hwnd != 0 && SetForegroundWindow(hwnd);
+
+    /// <summary>
+    /// Reliably promotes and activates a user-clicked flyout even when Start Menu (Win key) or
+    /// an exclusive fullscreen app holds Windows' foreground lock.
+    /// </summary>
+    public static bool TryForceForeground(nint hwnd)
+    {
+        if (hwnd == 0) return false;
+        const uint SWP_SHOWWINDOW = 0x0040;
+        _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        if (SetForegroundWindow(hwnd) && GetForegroundWindow() == hwnd)
+        {
+            return true;
+        }
+
+        var curTid = GetCurrentThreadId();
+        var fg = GetForegroundWindow();
+        if (fg == 0)
+        {
+            var gti = new GUITHREADINFO { cbSize = (uint)Marshal.SizeOf<GUITHREADINFO>() };
+            if (GetGUIThreadInfo(0, ref gti))
+            {
+                fg = gti.hwndActive != 0 ? gti.hwndActive : gti.hwndFocus;
+            }
+        }
+        var fgTid = fg != 0 ? GetWindowThreadProcessId(fg, out _) : 0;
+        var tray = FindWindowW("Shell_TrayWnd", null);
+        var trayTid = tray != 0 ? GetWindowThreadProcessId(tray, out _) : 0;
+
+        bool TryAttachAndActivate(uint targetTid)
+        {
+            if (targetTid == 0 || targetTid == curTid) return false;
+            var attached = AttachThreadInput(curTid, targetTid, true);
+            try
+            {
+                _ = AllowSetForegroundWindow(0xFFFFFFFFu /* ASFW_ANY */);
+                _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+                _ = BringWindowToTop(hwnd);
+                _ = SetForegroundWindow(hwnd);
+                _ = SetFocus(hwnd);
+                return GetForegroundWindow() == hwnd;
+            }
+            finally
+            {
+                if (attached) _ = AttachThreadInput(curTid, targetTid, false);
+            }
+        }
+
+        if (TryAttachAndActivate(fgTid)) return true;
+        if (trayTid != fgTid && TryAttachAndActivate(trayTid)) return true;
+        return SetForegroundWindow(hwnd);
+    }
+
+    [ComImport, Guid("352ffba8-0973-437c-a61f-f64cafd81df9"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IUiaCondition { }
+
+    [ComImport, Guid("14314595-b4bc-4055-95f2-58f2e42c9855"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IUiaElementArray
+    {
+        [PreserveSig] int get_Length(out int length);
+        [PreserveSig] int GetElement(int index, out IUiaElement element);
+    }
+
+    [ComImport, Guid("d22108aa-8ac5-49a5-837b-37bbb3d7591e"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IUiaElement
+    {
+        void _0(); void _1();
+        [PreserveSig] int FindFirst(int scope, IUiaCondition cond, out IUiaElement found);
+        [PreserveSig] int FindAll(int scope, IUiaCondition cond, out IUiaElementArray found);
+        void _4(); void _5(); void _6(); void _7(); void _8(); void _9(); void _10(); void _11(); void _12(); void _13(); void _14(); void _15(); void _16(); void _17(); void _18(); void _19();
+        [PreserveSig] int get_CurrentName([MarshalAs(UnmanagedType.BStr)] out string retVal);
+        void _21(); void _22(); void _23(); void _24(); void _25();
+        [PreserveSig] int get_CurrentAutomationId([MarshalAs(UnmanagedType.BStr)] out string retVal);
+        [PreserveSig] int get_CurrentClassName([MarshalAs(UnmanagedType.BStr)] out string retVal);
+        void _28(); void _29(); void _30(); void _31(); void _32(); void _33(); void _34(); void _35(); void _36(); void _37(); void _38(); void _39();
+        [PreserveSig] int get_CurrentBoundingRectangle(out RECT retVal);
+    }
+
+    [ComImport, Guid("30cbe57d-d9d0-452a-ab13-7ac5ac4825ee"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IUIAutomationRaw
+    {
+        void _0(); void _1(); void _2();
+        [PreserveSig] int ElementFromHandle(nint hwnd, out IUiaElement element);
+        void _4(); void _5(); void _6(); void _7(); void _8(); void _9(); void _10(); void _11(); void _12(); void _13(); void _14(); void _15(); void _16(); void _17();
+        [PreserveSig] int CreateTrueCondition(out IUiaCondition cond);
+    }
+
+    public static (bool IsCenterAligned, bool WidgetsEnabled) QueryTaskbarRegistryLayout()
+    {
+        var center = true;
+        var widgets = true;
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced");
+            if (key?.GetValue("TaskbarAl") is int al) center = al != 0;
+            if (key?.GetValue("TaskbarDa") is int da) widgets = da != 0;
+        }
+        catch { }
+        return (center, widgets);
+    }
+
+    /// <summary>
+    /// Fast, stable Win32 + registry taskbar zone bounds (WidgetsRight, IconsLeft..IconsRight, TrayNotifyLeft).
+    /// </summary>
+    public static TaskbarZoneMetrics QueryTaskbarZonesFallback(nint trayHwnd, int trayLeft, int trayRight, double scale)
+    {
+        var (isCenter, widgetsOn) = QueryTaskbarRegistryLayout();
+        var widgetsRight = (isCenter && widgetsOn)
+            ? trayLeft + (int)Math.Round(184 * scale)
+            : trayLeft;
+
+        var iconsLeft = int.MaxValue;
+        var iconsRight = int.MinValue;
+
+        var startHwnd = FindWindowExW(trayHwnd, 0, "Start", null);
+        if (startHwnd != 0 && GetWindowRect(startHwnd, out var startRc) && startRc.Right > startRc.Left)
+        {
+            iconsLeft = Math.Min(iconsLeft, startRc.Left);
+            iconsRight = Math.Max(iconsRight, startRc.Right);
+        }
+
+        var rebarHwnd = FindWindowExW(trayHwnd, 0, "ReBarWindow32", null);
+        if (rebarHwnd != 0 && GetWindowRect(rebarHwnd, out var rebarRc) && rebarRc.Right > rebarRc.Left)
+        {
+            iconsLeft = Math.Min(iconsLeft, rebarRc.Left);
+            iconsRight = Math.Max(iconsRight, rebarRc.Right);
+        }
+
+        var notifyLeft = trayRight;
+        var notifyHwnd = FindWindowExW(trayHwnd, 0, "TrayNotifyWnd", null);
+        if (notifyHwnd != 0 && GetWindowRect(notifyHwnd, out var notifyRc) && notifyRc.Left > trayLeft && notifyRc.Left < trayRight)
+        {
+            notifyLeft = notifyRc.Left;
+        }
+
+        if (iconsLeft == int.MaxValue || iconsRight == int.MinValue)
+        {
+            iconsLeft = isCenter ? trayLeft + (trayRight - trayLeft) / 3 : trayLeft;
+            iconsRight = isCenter ? trayLeft + (trayRight - trayLeft) * 2 / 3 : trayLeft + (int)Math.Round(360 * scale);
+        }
+
+        return new TaskbarZoneMetrics(isCenter, widgetsOn, widgetsRight, iconsLeft, iconsRight, notifyLeft, FromUia: false);
+    }
+
+    /// <summary>
+    /// Strict-allowlist UIA3 scan (runs on a background thread) that measures ONLY real leaf taskbar controls
+    /// (WidgetsButton, StartButton, SearchButton, TaskViewButton, Appid:*, OverflowButton) so intermediate
+    /// layout containers or animations can never corrupt placement or cause jumping.
+    /// Returns null if the XAML Island tree is currently collapsed (retracted auto-hide taskbar).
+    /// </summary>
+    public static TaskbarZoneMetrics? QueryTaskbarZonesViaUia3(nint trayHwnd, int trayLeft, int trayRight, double scale)
+    {
+        if (trayHwnd == 0 || trayRight <= trayLeft) return null;
+        var (isCenter, widgetsOn) = QueryTaskbarRegistryLayout();
+        var notifyLeft = trayRight;
+        var notifyHwnd = FindWindowExW(trayHwnd, 0, "TrayNotifyWnd", null);
+        if (notifyHwnd != 0 && GetWindowRect(notifyHwnd, out var notifyRc) && notifyRc.Left > trayLeft && notifyRc.Left < trayRight)
+        {
+            notifyLeft = notifyRc.Left;
+        }
+
+        try
+        {
+            var uiaType = Type.GetTypeFromCLSID(new Guid("ff48dba4-60ef-4201-aa87-54103eef594e"));
+            if (uiaType is null) return null;
+            var uiaObj = Activator.CreateInstance(uiaType);
+            if (uiaObj is not IUIAutomationRaw uia) return null;
+            try
+            {
+                if (uia.ElementFromHandle(trayHwnd, out var root) != 0 || root is null) return null;
+                if (uia.CreateTrueCondition(out var cond) != 0 || cond is null) return null;
+                if (root.FindAll(4 /* TreeScope_Descendants */, cond, out var arr) != 0 || arr is null) return null;
+                if (arr.get_Length(out var len) != 0 || len < 4) return null;
+
+                var widgetsRight = trayLeft;
+                var foundWidgetsEl = false;
+                var iconsLeft = int.MaxValue;
+                var iconsRight = int.MinValue;
+                var foundAnyIcon = false;
+                var trayMid = trayLeft + (trayRight - trayLeft) / 2;
+
+                for (var i = 0; i < len; i++)
+                {
+                    if (arr.GetElement(i, out var el) != 0 || el is null) continue;
+                    try
+                    {
+                        if (el.get_CurrentBoundingRectangle(out var r) != 0) continue;
+                        var w = r.Right - r.Left;
+                        var h = r.Bottom - r.Top;
+                        if (w < 12 || h < 12 || r.Right <= trayLeft || r.Left >= trayRight) continue;
+
+                        el.get_CurrentAutomationId(out var aid);
+                        el.get_CurrentClassName(out var cls);
+                        aid ??= string.Empty;
+                        cls ??= string.Empty;
+
+                        var isWidget = aid.Contains("Widgets", StringComparison.OrdinalIgnoreCase)
+                            || cls.Contains("Widgets", StringComparison.OrdinalIgnoreCase)
+                            || cls.Contains("AugmentedEntryPoint", StringComparison.OrdinalIgnoreCase);
+
+                        if (isWidget)
+                        {
+                            if (isCenter && r.Left < trayMid)
+                            {
+                                widgetsRight = Math.Max(widgetsRight, Math.Min(trayRight, r.Right));
+                                foundWidgetsEl = true;
+                            }
+                            else
+                            {
+                                iconsLeft = Math.Min(iconsLeft, Math.Max(trayLeft, r.Left));
+                                iconsRight = Math.Max(iconsRight, Math.Min(trayRight, r.Right));
+                                foundAnyIcon = true;
+                            }
+                            continue;
+                        }
+
+                        var isMainTaskbarButton =
+                            aid.Equals("StartButton", StringComparison.OrdinalIgnoreCase)
+                            || aid.Equals("SearchButton", StringComparison.OrdinalIgnoreCase)
+                            || aid.Equals("TaskViewButton", StringComparison.OrdinalIgnoreCase)
+                            || aid.Equals("ChatButton", StringComparison.OrdinalIgnoreCase)
+                            || aid.Equals("CopilotButton", StringComparison.OrdinalIgnoreCase)
+                            || aid.Equals("OverflowButton", StringComparison.OrdinalIgnoreCase)
+                            || aid.StartsWith("Appid:", StringComparison.OrdinalIgnoreCase)
+                            || cls.Contains("TaskListButton", StringComparison.OrdinalIgnoreCase)
+                            || cls.Contains("ExperienceToggleButton", StringComparison.OrdinalIgnoreCase);
+
+                        if (isMainTaskbarButton)
+                        {
+                            iconsLeft = Math.Min(iconsLeft, Math.Max(trayLeft, r.Left));
+                            iconsRight = Math.Max(iconsRight, Math.Min(trayRight, r.Right));
+                            foundAnyIcon = true;
+                            continue;
+                        }
+
+                        if (cls.StartsWith("SystemTray.", StringComparison.OrdinalIgnoreCase) && r.Left > trayMid)
+                        {
+                            notifyLeft = Math.Min(notifyLeft, r.Left);
+                        }
+                    }
+                    finally
+                    {
+                        Marshal.ReleaseComObject(el);
+                    }
+                }
+
+                Marshal.ReleaseComObject(arr);
+                Marshal.ReleaseComObject(cond);
+                Marshal.ReleaseComObject(root);
+
+                if (!foundAnyIcon) return null;
+
+                if (isCenter && widgetsOn && !foundWidgetsEl)
+                {
+                    widgetsRight = trayLeft + (int)Math.Round(184 * scale);
+                }
+
+                return new TaskbarZoneMetrics(isCenter, widgetsOn, widgetsRight, iconsLeft, iconsRight, notifyLeft, FromUia: true);
+            }
+            finally
+            {
+                Marshal.ReleaseComObject(uiaObj);
+            }
+        }
+        catch
+        {
+            return null;
+        }
+    }
 
     public static nint GetCurrentForegroundWindow()
         => GetForegroundWindow();
@@ -1295,6 +1643,23 @@ public static class Win32Shell
         var found = FindBestAgentWindow(agentKey, projectLabel);
         if (found is null)
         {
+            // For MSIX/AppX packaged hosts (e.g., Codex), prefer declared wake_uri directly.
+            if (!string.IsNullOrWhiteSpace(wm?.AppxFamilyPrefix) && !string.IsNullOrWhiteSpace(wm?.WakeUri) && TryLaunchUri(wm.WakeUri))
+            {
+                return (true, IsRealSessionId(sessionId)
+                    ? Loc.F("focus.woke_sid_generic", displayName, ShortId(sessionId!))
+                    : Loc.F("focus.woke_generic", displayName));
+            }
+
+            // If the host is closed to background/system tray (process still running with no visible HWND),
+            // relaunching its running executable triggers single-instance restore without exposing hidden helper windows.
+            if (TryWakeRunningAgentProcess(wm?.ProcessNames))
+            {
+                return (true, IsRealSessionId(sessionId)
+                    ? Loc.F("focus.woke_sid_generic", displayName, ShortId(sessionId!))
+                    : Loc.F("focus.woke_generic", displayName));
+            }
+
             if (!string.IsNullOrWhiteSpace(wm?.WakeUri) && TryLaunchUri(wm.WakeUri))
             {
                 return (true, IsRealSessionId(sessionId)
@@ -1332,6 +1697,52 @@ public static class Win32Shell
 
     private static string ShortId(string id)
         => id.Length <= 8 ? id : id[..8];
+
+    private static bool TryWakeRunningAgentProcess(List<string>? processNames)
+    {
+        if (processNames is null || processNames.Count == 0) return false;
+        foreach (var rawName in processNames)
+        {
+            var exeName = Path.GetFileName(rawName?.Trim() ?? string.Empty);
+            if (string.IsNullOrWhiteSpace(exeName)) continue;
+            if (exeName.Equals("WindowsTerminal.exe", StringComparison.OrdinalIgnoreCase)
+                || exeName.Equals("cmd.exe", StringComparison.OrdinalIgnoreCase)
+                || exeName.Equals("powershell.exe", StringComparison.OrdinalIgnoreCase)
+                || exeName.Equals("pwsh.exe", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            var procBase = Path.GetFileNameWithoutExtension(exeName);
+            try
+            {
+                foreach (var proc in Process.GetProcessesByName(procBase))
+                {
+                    try
+                    {
+                        var fullPath = GetProcessExeFullPath((uint)proc.Id);
+                        if (!string.IsNullOrWhiteSpace(fullPath) && File.Exists(fullPath))
+                        {
+                            Process.Start(new ProcessStartInfo
+                            {
+                                FileName = fullPath,
+                                UseShellExecute = true
+                            });
+                            return true;
+                        }
+                    }
+                    finally
+                    {
+                        proc.Dispose();
+                    }
+                }
+            }
+            catch
+            {
+                // Continue trying remaining process name candidates.
+            }
+        }
+        return false;
+    }
 
     private static bool TryLaunchUri(string uri)
     {

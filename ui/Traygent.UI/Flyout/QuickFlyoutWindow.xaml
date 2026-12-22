@@ -475,11 +475,53 @@
                                                       Toggled="SettingsAutoStartSwitch_Toggled" />
                                     </Grid>
                                     <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                                    <Grid>
+                                        <StackPanel Spacing="2" VerticalAlignment="Center">
+                                            <TextBlock x:Name="SettingsHideTrayTitle" Text="Hide system tray icon" FontSize="12.5" FontWeight="SemiBold" />
+                                            <TextBlock x:Name="SettingsHideTraySub" Text="Keep only the taskbar capsule" FontSize="11"
+                                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" MaxWidth="270" HorizontalAlignment="Left" />
+                                        </StackPanel>
+                                        <ToggleSwitch x:Name="SettingsHideTraySwitch" HorizontalAlignment="Right"
+                                                      MinWidth="0" OnContent="" OffContent=""
+                                                      Toggled="SettingsHideTraySwitch_Toggled" />
+                                    </Grid>
+                                    <StackPanel x:Name="SettingsAgStrictSection" Spacing="10">
+                                        <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                                        <Grid>
+                                            <StackPanel Spacing="2" VerticalAlignment="Center">
+                                                <TextBlock x:Name="SettingsAgStrictTitle" Text="Antigravity strict interception" FontSize="12.5" FontWeight="SemiBold" />
+                                                <TextBlock x:Name="SettingsAgStrictSub" Text="Also route MCP and file edits to flyout" FontSize="11"
+                                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" MaxWidth="270" HorizontalAlignment="Left" />
+                                            </StackPanel>
+                                            <ToggleSwitch x:Name="SettingsAgStrictSwitch" HorizontalAlignment="Right"
+                                                          MinWidth="0" OnContent="" OffContent=""
+                                                          Toggled="SettingsAgStrictSwitch_Toggled" />
+                                        </Grid>
+                                    </StackPanel>
+                                    <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                                    <Grid>
+                                        <StackPanel Spacing="2" VerticalAlignment="Center">
+                                            <TextBlock x:Name="SettingsSkipAckTitle" Text="Skip high-risk confirmation checkbox" FontSize="12.5" FontWeight="SemiBold" />
+                                            <TextBlock x:Name="SettingsSkipAckSub" Text="Approve high-risk reviews without ticking the checkbox" FontSize="11"
+                                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" MaxWidth="270" HorizontalAlignment="Left" />
+                                        </StackPanel>
+                                        <ToggleSwitch x:Name="SettingsSkipAckSwitch" HorizontalAlignment="Right"
+                                                      MinWidth="0" OnContent="" OffContent=""
+                                                      Toggled="SettingsSkipAckSwitch_Toggled" />
+                                    </Grid>
+                                    <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
                                     <Button HorizontalAlignment="Stretch" CornerRadius="6" Padding="8,7"
                                             Click="OpenRuntimeDir_Click">
                                         <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center" VerticalAlignment="Center">
                                             <FontIcon Glyph="&#xE8B7;" FontSize="11" VerticalAlignment="Center" />
                                             <TextBlock x:Name="SettingsOpenRuntimeLabel" Text="Open Runtime Folder" FontSize="12" TextLineBounds="Tight" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                    </Button>
+                                    <Button HorizontalAlignment="Stretch" CornerRadius="6" Padding="8,7"
+                                            Click="OpenNoticeFromSettings_Click">
+                                        <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                            <FontIcon Glyph="&#xE946;" FontSize="11" VerticalAlignment="Center" />
+                                            <TextBlock x:Name="SettingsOpenNoticeLabel" Text="Guide, Limitations &amp; Disclaimer" FontSize="12" TextLineBounds="Tight" VerticalAlignment="Center" />
                                         </StackPanel>
                                     </Button>
                                 </StackPanel>
@@ -534,7 +576,7 @@
                             <TextBlock x:Name="SettingsFooterTip" Text="Tip: Drag icons on the taskbar capsule to reorder"
                                        FontSize="11" TextWrapping="Wrap" TextAlignment="Center"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                            <TextBlock Text="Traygent v1.0.0"
+                            <TextBlock Text="Traygent v1.0.1"
                                        FontSize="11" TextAlignment="Center" Opacity="0.72"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                         </StackPanel>
@@ -654,6 +696,76 @@
                 <ScrollViewer x:Name="ComponentsScrollViewer" Grid.Row="2" Padding="14,10,14,56" VerticalScrollBarVisibility="Auto">
                     <StackPanel x:Name="ComponentsPanel" Spacing="10" />
                 </ScrollViewer>
+            </Grid>
+
+            <!-- First-Run Guide, Known Limitations, Security Warning & Disclaimer SubView -->
+            <Grid x:Name="NoticeView" Visibility="Collapsed">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+
+                <Grid Grid.Row="0" Padding="16,11,12,11" BorderThickness="0,0,0,1" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock x:Name="NoticeHeaderLabel" Grid.Column="0" Text="Welcome to Traygent" FontSize="16" FontWeight="SemiBold"
+                               TextLineBounds="Tight" VerticalAlignment="Center" />
+                    <Button x:Name="NoticeBackBtn" Grid.Column="1" Visibility="Collapsed" Style="{StaticResource SubtleIconButtonStyle}"
+                            Padding="8,6" Click="NoticeBack_Click">
+                        <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                            <TextBlock x:Name="NoticeBackLabel" Text="Back" FontSize="12" TextLineBounds="Tight" VerticalAlignment="Center" />
+                            <FontIcon Glyph="&#xE72A;" FontSize="12" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                </Grid>
+
+                <ScrollViewer x:Name="NoticeScrollViewer" Grid.Row="1" Padding="14,12" VerticalScrollBarVisibility="Auto">
+                    <StackPanel Spacing="12">
+                        <Border CornerRadius="10" BorderThickness="1"
+                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                Padding="12,10">
+                            <StackPanel Spacing="6">
+                                <TextBlock x:Name="NoticeGuideTitle" Text="Quick Guide" FontSize="13" FontWeight="SemiBold" />
+                                <TextBlock x:Name="NoticeGuideBody" FontSize="11.5" TextWrapping="Wrap"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            </StackPanel>
+                        </Border>
+
+                        <Border CornerRadius="10" BorderThickness="1"
+                                BorderBrush="#66F6BB52"
+                                Background="#1AF6BB52"
+                                Padding="12,10">
+                            <StackPanel Spacing="6">
+                                <TextBlock x:Name="NoticeLimitsTitle" Text="Known Limitations" FontSize="13" FontWeight="SemiBold" />
+                                <TextBlock x:Name="NoticeLimitsBody" FontSize="11.5" TextWrapping="Wrap"
+                                           Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                            </StackPanel>
+                        </Border>
+
+                        <Border CornerRadius="10" BorderThickness="1"
+                                BorderBrush="#77E85A63"
+                                Background="#1CE85A63"
+                                Padding="12,10">
+                            <StackPanel Spacing="6">
+                                <TextBlock x:Name="NoticeSecurityTitle" Text="Security Warning &amp; Disclaimer" FontSize="13" FontWeight="SemiBold" />
+                                <TextBlock x:Name="NoticeSecurityBody" FontSize="11.5" TextWrapping="Wrap"
+                                           Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+
+                <Grid Grid.Row="2" Padding="14,10" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
+                    <Button x:Name="NoticeAcceptBtn" HorizontalAlignment="Stretch" Style="{StaticResource AccentButtonStyle}"
+                            CornerRadius="6" Padding="12,8" Click="NoticeAccept_Click">
+                        <TextBlock x:Name="NoticeAcceptLabel" Text="I Understand &amp; Get Started" FontSize="12.5" FontWeight="SemiBold"
+                                   TextLineBounds="Tight" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Button>
+                </Grid>
             </Grid>
 
             <!-- Full-width wrapping floating toast overlay -->

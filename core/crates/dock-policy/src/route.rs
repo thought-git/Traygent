@@ -148,6 +148,32 @@ pub fn decide_route(
         };
     }
 
+    // Optional Antigravity strict interception: route in-workspace FileWrite / FileDelete / MCP / Unknown
+    // calls to the flyout (keeping low-risk Read/Search silent) so Auto-permission reviews don't bypass Traygent.
+    if policy.antigravity_strict_review
+        && event.agent == dock_protocol::AgentKind::Antigravity
+        && event.capabilities.can_approve_once
+        && event.tool.as_ref().is_some_and(|t| {
+            t.is_mcp
+                || matches!(
+                    t.category,
+                    dock_protocol::ToolCategory::FileWrite
+                        | dock_protocol::ToolCategory::FileDelete
+                        | dock_protocol::ToolCategory::Mcp
+                        | dock_protocol::ToolCategory::Unknown
+                )
+        })
+    {
+        return PolicyEvaluation {
+            risk,
+            route: Route::Review,
+            origin: Some(ApprovalOrigin::ExtraGate),
+            allowed_actions: event.capabilities.allowed_actions(true),
+            default_fallback: extra_gate_fallback_decision(event),
+            policy_revision: policy.revision,
+        };
+    }
+
     // Unknown/normal PreToolUse: do not auto-spam or auto-grant extra authority unless opted in.
     if policy.review_unknown_tools
         && event

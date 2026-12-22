@@ -69,6 +69,10 @@ public sealed partial class QuickFlyoutWindow : Window
     private ApprovalViewDto? _reviewTarget;
     private ReviewChallengeDto? _reviewChallenge;
     private long _lastToggleTickMs;
+    private bool _bindTaskbarOwnerForCurrentOpen = true;
+    private bool _noticeReturnToSettings;
+    private string? _armedAutoApproveSessionKey;
+    private int _autoApproveArmVersion;
 
     public QuickFlyoutWindow(DockStore store, HubPipeClient pipe)
     {
@@ -109,6 +113,7 @@ public sealed partial class QuickFlyoutWindow : Window
         _store.StateChanged += RefreshUi;
         _store.AutoMarkReadRequested += () => _ = MarkResultsReadOnHubAsync();
         _store.AgentAutoMarkReadRequested += agent => _ = MarkAgentResultsReadOnHubAsync(agent);
+        _store.AutoApproveRequested += ap => _ = AutoApproveApprovalAsync(ap);
         ApplyThemeAndFont();
         ApplyLocalization(force: true);
     }
@@ -166,7 +171,23 @@ public sealed partial class QuickFlyoutWindow : Window
         SettingsGeneralTitle.Text = Loc.T("settings.section_general");
         SettingsAutoStartTitle.Text = Loc.T("settings.autostart_title");
         SettingsAutoStartSub.Text = Loc.T("settings.autostart_sub");
+        SettingsHideTrayTitle.Text = Loc.T("settings.hide_tray_title");
+        SettingsHideTraySub.Text = Loc.T("settings.hide_tray_sub");
+        SettingsAgStrictTitle.Text = Loc.T("settings.ag_strict_title");
+        SettingsAgStrictSub.Text = Loc.T("settings.ag_strict_sub");
+        SettingsSkipAckTitle.Text = Loc.T("settings.skip_ack_title");
+        SettingsSkipAckSub.Text = Loc.T("settings.skip_ack_sub");
         SettingsOpenRuntimeLabel.Text = Loc.T("settings.open_runtime");
+        SettingsOpenNoticeLabel.Text = Loc.T("settings.open_notice");
+        NoticeHeaderLabel.Text = Loc.T("notice.header");
+        NoticeBackLabel.Text = Loc.T("common.back");
+        NoticeGuideTitle.Text = Loc.T("notice.guide_title");
+        NoticeGuideBody.Text = Loc.T("notice.guide_body");
+        NoticeLimitsTitle.Text = Loc.T("notice.limits_title");
+        NoticeLimitsBody.Text = Loc.T("notice.limits_body");
+        NoticeSecurityTitle.Text = Loc.T("notice.security_title");
+        NoticeSecurityBody.Text = Loc.T("notice.security_body");
+        NoticeAcceptLabel.Text = Loc.T("notice.accept_btn");
         SettingsAgentsTitle.Text = Loc.T("settings.section_agents");
         RefreshAgentsLabel.Text = Loc.T("common.refresh");
         SettingsFooterTip.Text = Loc.T("settings.footer_tip");
@@ -259,7 +280,7 @@ public sealed partial class QuickFlyoutWindow : Window
         }
     }
 
-    public void ToggleNearAnchor(int anchorX, int anchorY, int anchorW, int anchorH, double scale)
+    public void ToggleNearAnchor(int anchorX, int anchorY, int anchorW, int anchorH, double scale, bool retractTaskbar = false)
     {
         _lastToggleTickMs = Environment.TickCount64;
         if (_store.FlyoutVisible)
@@ -268,14 +289,15 @@ public sealed partial class QuickFlyoutWindow : Window
         }
         else
         {
-            ShowNearAnchor(anchorX, anchorY, anchorW, anchorH, scale);
+            ShowNearAnchor(anchorX, anchorY, anchorW, anchorH, scale, retractTaskbar);
         }
     }
 
-    public void ShowNearAnchor(int anchorX, int anchorY, int anchorW, int anchorH, double scale)
+    public void ShowNearAnchor(int anchorX, int anchorY, int anchorW, int anchorH, double scale, bool retractTaskbar = false)
     {
         var curFg = Win32Shell.GetCurrentForegroundWindow();
-        if (curFg != 0 && curFg != _hwnd && curFg != _capsuleHwnd && !Win32Shell.IsTaskbarWindow(curFg))
+        var openedFromShellOverlay = retractTaskbar || curFg == 0 || Win32Shell.IsShellOverlayWindow(curFg);
+        if (curFg != 0 && curFg != _hwnd && curFg != _capsuleHwnd && !openedFromShellOverlay && !Win32Shell.IsTaskbarWindow(curFg))
         {
             _prevForegroundHwnd = curFg;
         }
@@ -284,10 +306,12 @@ public sealed partial class QuickFlyoutWindow : Window
         var widthPx = (int)Math.Round(408 * s);
         var heightPx = (int)Math.Round(568 * s);
         var gapPx = (int)Math.Round(8 * s);
+        var marginPx = (int)Math.Round(12 * s);
 
-        // Anchor consistently above the expanded taskbar height even if clicked mid-glide.
+        // Anchor consistently above the expanded taskbar height (same position for hover & Win-key opens).
         var effectiveAnchorY = anchorY;
         var env = Win32Shell.QueryTaskbarPlacement();
+        _bindTaskbarOwnerForCurrentOpen = !(retractTaskbar && env.Found && env.AutoHide);
         if (env.Found && env.Height > 0)
         {
             var expandedTaskbarTop = env.MonitorBottom - env.Height;
@@ -295,25 +319,44 @@ public sealed partial class QuickFlyoutWindow : Window
             effectiveAnchorY = Math.Min(anchorY, expandedCapsuleY);
         }
 
-        var left = Math.Max((int)Math.Round(12 * s), anchorX);
-        var top = Math.Max((int)Math.Round(12 * s), effectiveAnchorY - heightPx - gapPx);
+        var minLeft = env.Found ? env.MonitorLeft + marginPx : marginPx;
+        var maxLeft = env.Found ? Math.Max(minLeft, env.MonitorRight - widthPx - marginPx) : Math.Max(minLeft, anchorX);
+        var left = Math.Clamp(anchorX, minLeft, maxLeft);
+        var top = Math.Max(marginPx, effectiveAnchorY - heightPx - gapPx);
 
         _appWindow.MoveAndResize(new RectInt32(left, top, widthPx, heightPx));
         _store.FlyoutVisible = true;
         _store.ClearFlashesOnView();
-        ShowMainSubView();
+        if (_store.NeedsFirstRunNotice)
+        {
+            ShowNoticeSubView(fromSettings: false);
+        }
+        else
+        {
+            ShowMainSubView();
+        }
         RefreshUi();
 
-        if (env.AutoHide && !env.IsVisibleOnScreen)
+        if (_bindTaskbarOwnerForCurrentOpen)
         {
-            _ = Win32Shell.HoldTaskbarOpen();
+            // Bottom-edge hover open (normal case): bind GW_OWNER = Shell_TrayWnd so taskbar stays expanded.
+            if (env.AutoHide && !env.IsVisibleOnScreen)
+            {
+                _ = Win32Shell.HoldTaskbarOpen();
+            }
+            _ = Win32Shell.SetTaskbarOwner(_hwnd, attach: true);
+            _appWindow.Show(true);
+            _ = Win32Shell.SetTaskbarOwner(_hwnd, attach: true);
+            _ = Win32Shell.TryForceForeground(_hwnd);
         }
-        // Attach direct GW_OWNER = Shell_TrayWnd BEFORE showing active so Windows 11 keeps
-        // the auto-hide taskbar expanded while the flyout stays steadily active (no shadow flicker,
-        // no Shell_TrayWnd focus ping-pong, and zero TranslucentTB / capsule flicker).
-        Win32Shell.SetTaskbarOwner(_hwnd, attach: true);
-        _appWindow.Show(true);
-        _ = Win32Shell.TrySetForeground(_hwnd);
+        else
+        {
+            // Win-key Start Menu open under auto-hide taskbar: let Start Menu + taskbar retract cleanly
+            // without binding GW_OWNER or post-open retry windows.
+            _ = Win32Shell.SetTaskbarOwner(_hwnd, attach: false);
+            _appWindow.Show(true);
+            _ = Win32Shell.TryForceForeground(_hwnd);
+        }
         InstallFlyoutInputHooks();
 
         // Displaying completed/error results in the flyout automatically marks them as read
@@ -358,6 +401,8 @@ public sealed partial class QuickFlyoutWindow : Window
         _store.SetListFrozen(false);
         _reviewTarget = null;
         _reviewChallenge = null;
+        _armedAutoApproveSessionKey = null;
+        _autoApproveArmVersion++;
         _appWindow.Hide();
         Win32Shell.SetTaskbarOwner(_hwnd, attach: false);
 
@@ -435,6 +480,11 @@ public sealed partial class QuickFlyoutWindow : Window
             if (_componentsReturnToMain) ShowMainSubView();
             else ShowSettingsSubView();
         }
+        else if (NoticeView.Visibility == Visibility.Visible)
+        {
+            if (_noticeReturnToSettings) ShowSettingsSubView();
+            else HideFlyout(restorePreviousForeground: true);
+        }
         else if (AlertSettingsView.Visibility == Visibility.Visible)
         {
             ShowSettingsSubView();
@@ -463,18 +513,21 @@ public sealed partial class QuickFlyoutWindow : Window
 
         if (args.WindowActivationState != WindowActivationState.Deactivated)
         {
-            // Keep the flyout steadily active (owned by Shell_TrayWnd): never hand foreground
-            // back to Shell_TrayWnd on clicks, eliminating shadow-depth shifts and capsule flicker.
+            if (_bindTaskbarOwnerForCurrentOpen)
+            {
+                _ = Win32Shell.SetTaskbarOwner(_hwnd, attach: true);
+            }
             return;
         }
 
-        if (Environment.TickCount64 - _lastToggleTickMs > 200)
+        var fg = Win32Shell.GetCurrentForegroundWindow();
+        if (fg != 0
+            && fg != _hwnd
+            && fg != _capsuleHwnd
+            && !Win32Shell.IsTaskbarWindow(fg)
+            && !Win32Shell.IsStartOrSearchOverlayWindow(fg))
         {
-            var fg = Win32Shell.GetCurrentForegroundWindow();
-            if (fg != 0 && fg != _hwnd && fg != _capsuleHwnd && !Win32Shell.IsTaskbarWindow(fg))
-            {
-                HideFlyout();
-            }
+            HideFlyout();
         }
     }
 
@@ -504,6 +557,12 @@ public sealed partial class QuickFlyoutWindow : Window
         SoundToggleIcon.Glyph = _store.SoundEnabled && _store.SoundVolumePercent > 0 ? "\uE767" : "\uE74F";
         PrivacyToggleIcon.Glyph = _store.PrivacyMode ? "\uED1A" : "\uE7B3";
 
+        if (SettingsView.Visibility == Visibility.Visible)
+        {
+            SettingsAgStrictSection.Visibility = ComponentRegistry.GetAgent("antigravity") is not null
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+        }
         StatusText.Text = _store.IsConnected ? Loc.T("status.online") : Loc.T("status.offline");
         StatusDot.Fill = new SolidColorBrush(_store.IsConnected
             ? Windows.UI.Color.FromArgb(255, 81, 213, 148)
@@ -1011,6 +1070,7 @@ public sealed partial class QuickFlyoutWindow : Window
         actions.Children.Add(submitBtn);
 
         stack.Children.Add(actions);
+        stack.Children.Add(BuildSessionAutoApproveRow(ap.Agent, ap.SessionId));
         return WrapFluentCard(stack, accent);
     }
 
@@ -1269,6 +1329,7 @@ public sealed partial class QuickFlyoutWindow : Window
             stack.Children.Add(actions);
         }
 
+        stack.Children.Add(BuildSessionAutoApproveRow(ap.Agent, ap.SessionId));
         return WrapFluentCard(stack, accent, elevatedTint: isHigh);
     }
 
@@ -1362,7 +1423,190 @@ public sealed partial class QuickFlyoutWindow : Window
         Grid.SetColumn(focusBtn, 2);
         grid.Children.Add(focusBtn);
 
-        return WrapFluentCard(grid, (isErr || isWaiting) ? statusColor : null);
+        var cardBody = new StackPanel { Spacing = 7 };
+        cardBody.Children.Add(grid);
+        cardBody.Children.Add(BuildSessionAutoApproveRow(s.Agent, s.SessionId));
+
+        return WrapFluentCard(cardBody, (isErr || isWaiting) ? statusColor : null);
+    }
+
+    private UIElement BuildSessionAutoApproveRow(string agent, string sessionId)
+    {
+        var key = DockStore.BuildSessionAutoApproveKey(agent, sessionId);
+        var enabled = _store.IsSessionAutoApproveEnabled(agent, sessionId);
+        var armed = !enabled && string.Equals(_armedAutoApproveSessionKey, key, StringComparison.OrdinalIgnoreCase);
+
+        if (enabled)
+        {
+            var activeBar = new Grid
+            {
+                Background = new SolidColorBrush(Windows.UI.Color.FromArgb(24, 246, 187, 82)),
+                BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(95, 246, 187, 82)),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(8, 4, 6, 4),
+                ColumnSpacing = 8
+            };
+            activeBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            activeBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var labelRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+            labelRow.Children.Add(new Microsoft.UI.Xaml.Shapes.Ellipse
+            {
+                Width = 6,
+                Height = 6,
+                Fill = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 246, 187, 82)),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            labelRow.Children.Add(new TextBlock
+            {
+                Text = Loc.T("card.auto_approve_active"),
+                FontSize = 11,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            activeBar.Children.Add(labelRow);
+
+            var disableBtn = new Button
+            {
+                Content = Loc.T("card.auto_approve_disable"),
+                Style = (Style)Application.Current.Resources["SubtleIconButtonStyle"],
+                Padding = new Thickness(8, 2, 8, 2),
+                FontSize = 11,
+                MinHeight = 0
+            };
+            disableBtn.Click += (_, _) =>
+            {
+                _armedAutoApproveSessionKey = null;
+                _autoApproveArmVersion++;
+                _store.SetSessionAutoApprove(agent, sessionId, false);
+                ShowToast(Loc.T("toast.auto_approve_disabled"));
+            };
+            Grid.SetColumn(disableBtn, 1);
+            activeBar.Children.Add(disableBtn);
+            return activeBar;
+        }
+
+        if (armed)
+        {
+            var confirmBox = new StackPanel
+            {
+                Spacing = 6,
+                Background = new SolidColorBrush(Windows.UI.Color.FromArgb(26, 232, 90, 99)),
+                BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(115, 232, 90, 99)),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(8, 6, 8, 6)
+            };
+            confirmBox.Children.Add(new TextBlock
+            {
+                Text = Loc.T("card.auto_approve_confirm_prompt"),
+                FontSize = 11,
+                TextWrapping = TextWrapping.Wrap,
+                Foreground = (Brush)Application.Current.Resources["TextFillColorPrimaryBrush"]
+            });
+
+            var btnRow = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                Spacing = 6
+            };
+            var cancelBtn = new Button
+            {
+                Content = Loc.T("common.cancel"),
+                CornerRadius = new CornerRadius(5),
+                Padding = new Thickness(9, 3, 9, 3),
+                FontSize = 11
+            };
+            cancelBtn.Click += (_, _) =>
+            {
+                _armedAutoApproveSessionKey = null;
+                _autoApproveArmVersion++;
+                RefreshUi();
+            };
+            btnRow.Children.Add(cancelBtn);
+
+            var confirmBtn = new Button
+            {
+                Content = Loc.T("card.auto_approve_confirm_btn"),
+                Style = (Style)Application.Current.Resources["DangerSoftButtonStyle"],
+                Padding = new Thickness(10, 3, 10, 3),
+                FontSize = 11
+            };
+            confirmBtn.Resources["ButtonBackgroundPointerOver"] = new SolidColorBrush(Windows.UI.Color.FromArgb(72, 235, 107, 116));
+            confirmBtn.Resources["ButtonBackgroundPressed"] = new SolidColorBrush(Windows.UI.Color.FromArgb(105, 209, 59, 69));
+            confirmBtn.Resources["ButtonForegroundPointerOver"] = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 255, 130, 138));
+            confirmBtn.Resources["ButtonForegroundPressed"] = new SolidColorBrush(Colors.White);
+            confirmBtn.Resources["ButtonBorderBrushPointerOver"] = new SolidColorBrush(Windows.UI.Color.FromArgb(155, 240, 120, 128));
+            confirmBtn.Resources["ButtonBorderBrushPressed"] = new SolidColorBrush(Windows.UI.Color.FromArgb(190, 224, 75, 85));
+            confirmBtn.Click += (_, _) =>
+            {
+                _armedAutoApproveSessionKey = null;
+                _autoApproveArmVersion++;
+                var immediate = _store.SetSessionAutoApprove(agent, sessionId, true);
+                foreach (var ap in immediate)
+                {
+                    _ = AutoApproveApprovalAsync(ap);
+                }
+                ShowToast(Loc.T("toast.auto_approve_enabled"));
+            };
+            btnRow.Children.Add(confirmBtn);
+            confirmBox.Children.Add(btnRow);
+            return confirmBox;
+        }
+
+        var row = new Grid
+        {
+            BorderBrush = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"],
+            BorderThickness = new Thickness(0, 1, 0, 0),
+            Padding = new Thickness(0, 5, 0, 0)
+        };
+        var armBtn = new Button
+        {
+            Style = (Style)Application.Current.Resources["SubtleIconButtonStyle"],
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Padding = new Thickness(6, 3, 8, 3),
+            CornerRadius = new CornerRadius(5),
+            MinHeight = 0
+        };
+        var armContent = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, VerticalAlignment = VerticalAlignment.Center };
+        armContent.Children.Add(new FontIcon
+        {
+            Glyph = "\uE945",
+            FontSize = 11,
+            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        armContent.Children.Add(new TextBlock
+        {
+            Text = Loc.T("card.auto_approve_label"),
+            FontSize = 11,
+            TextLineBounds = TextLineBounds.Tight,
+            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        armBtn.Content = armContent;
+        armBtn.Click += (_, _) =>
+        {
+            _armedAutoApproveSessionKey = key;
+            var ver = ++_autoApproveArmVersion;
+            RefreshUi();
+            _ = Task.Delay(8000).ContinueWith(_ =>
+            {
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (_autoApproveArmVersion == ver && _armedAutoApproveSessionKey is not null)
+                    {
+                        _armedAutoApproveSessionKey = null;
+                        RefreshUi();
+                    }
+                });
+            });
+        };
+        row.Children.Add(armBtn);
+        return row;
     }
 
     private async Task BeginHighRiskReviewAsync(ApprovalViewDto ap)
@@ -1434,14 +1678,17 @@ public sealed partial class QuickFlyoutWindow : Window
             ReviewPathsBox.Visibility = Visibility.Collapsed;
         }
 
-        ReviewAckCheck.IsChecked = false;
-        ConfirmHighRiskBtn.IsEnabled = false;
+        var skipAck = _store.SkipHighRiskAck;
+        ReviewAckCheck.Visibility = skipAck ? Visibility.Collapsed : Visibility.Visible;
+        ReviewAckCheck.IsChecked = skipAck;
+        ConfirmHighRiskBtn.IsEnabled = skipAck;
 
         MainView.Visibility = Visibility.Collapsed;
         HistoryView.Visibility = Visibility.Collapsed;
         SettingsView.Visibility = Visibility.Collapsed;
         AlertSettingsView.Visibility = Visibility.Collapsed;
         ComponentsView.Visibility = Visibility.Collapsed;
+        NoticeView.Visibility = Visibility.Collapsed;
         ReviewView.Visibility = Visibility.Visible;
     }
 
@@ -1593,7 +1840,7 @@ public sealed partial class QuickFlyoutWindow : Window
 
     private async void ConfirmHighRisk_Click(object sender, RoutedEventArgs e)
     {
-        if (_reviewTarget is null || _reviewChallenge is null || ReviewAckCheck.IsChecked != true)
+        if (_reviewTarget is null || _reviewChallenge is null || (!_store.SkipHighRiskAck && ReviewAckCheck.IsChecked != true))
             return;
         await SubmitDecisionAsync(
             _reviewTarget,
@@ -1605,7 +1852,7 @@ public sealed partial class QuickFlyoutWindow : Window
 
     private void ReviewAckCheck_Changed(object sender, RoutedEventArgs e)
     {
-        ConfirmHighRiskBtn.IsEnabled = ReviewAckCheck.IsChecked == true;
+        ConfirmHighRiskBtn.IsEnabled = _store.SkipHighRiskAck || ReviewAckCheck.IsChecked == true;
     }
 
     private async void OpenHistory_Click(object sender, RoutedEventArgs e)
@@ -1616,6 +1863,7 @@ public sealed partial class QuickFlyoutWindow : Window
         SettingsView.Visibility = Visibility.Collapsed;
         AlertSettingsView.Visibility = Visibility.Collapsed;
         ComponentsView.Visibility = Visibility.Collapsed;
+        NoticeView.Visibility = Visibility.Collapsed;
         HistoryView.Visibility = Visibility.Visible;
         HistoryScrollViewer.ChangeView(null, 0, null, disableAnimation: true);
         await LoadHistoryListAsync();
@@ -1812,6 +2060,7 @@ public sealed partial class QuickFlyoutWindow : Window
         SettingsView.Visibility = Visibility.Collapsed;
         AlertSettingsView.Visibility = Visibility.Collapsed;
         ComponentsView.Visibility = Visibility.Collapsed;
+        NoticeView.Visibility = Visibility.Collapsed;
         MainView.Visibility = Visibility.Visible;
         if (_store.FlyoutVisible && _store.HasUnreadResults())
         {
@@ -1828,6 +2077,7 @@ public sealed partial class QuickFlyoutWindow : Window
         HistoryView.Visibility = Visibility.Collapsed;
         AlertSettingsView.Visibility = Visibility.Collapsed;
         ComponentsView.Visibility = Visibility.Collapsed;
+        NoticeView.Visibility = Visibility.Collapsed;
         SettingsView.Visibility = Visibility.Visible;
         RefreshSettingsView();
         SettingsScrollViewer.ChangeView(null, 0, null, disableAnimation: true);
@@ -1842,6 +2092,7 @@ public sealed partial class QuickFlyoutWindow : Window
         HistoryView.Visibility = Visibility.Collapsed;
         SettingsView.Visibility = Visibility.Collapsed;
         ComponentsView.Visibility = Visibility.Collapsed;
+        NoticeView.Visibility = Visibility.Collapsed;
         AlertSettingsView.Visibility = Visibility.Visible;
         RefreshAlertSettingsView();
         AlertSettingsScrollViewer.ChangeView(null, 0, null, disableAnimation: true);
@@ -2093,6 +2344,11 @@ public sealed partial class QuickFlyoutWindow : Window
             SettingsDndSwitch.IsOn = _store.DoNotDisturb;
             SettingsPrivacySwitch.IsOn = _store.PrivacyMode;
             SettingsAutoStartSwitch.IsOn = Win32Shell.IsAutoStartEnabled();
+            SettingsHideTraySwitch.IsOn = _store.HideTrayIcon;
+            var hasAntigravity = ComponentRegistry.GetAgent("antigravity") is not null;
+            SettingsAgStrictSection.Visibility = hasAntigravity ? Visibility.Visible : Visibility.Collapsed;
+            SettingsAgStrictSwitch.IsOn = _store.AntigravityStrictReview;
+            SettingsSkipAckSwitch.IsOn = _store.SkipHighRiskAck;
 
             RefreshSettingsAgentsPanel();
         }
@@ -2284,6 +2540,108 @@ public sealed partial class QuickFlyoutWindow : Window
         Win32Shell.SetAutoStart(SettingsAutoStartSwitch.IsOn);
     }
 
+    private void SettingsHideTraySwitch_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_syncingSettings) return;
+        _store.SetHideTrayIcon(SettingsHideTraySwitch.IsOn);
+    }
+
+    private void SettingsAgStrictSwitch_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_syncingSettings) return;
+        _store.SetAntigravityStrictReview(SettingsAgStrictSwitch.IsOn);
+    }
+
+    private void SettingsSkipAckSwitch_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_syncingSettings) return;
+        _store.SetSkipHighRiskAck(SettingsSkipAckSwitch.IsOn);
+    }
+
+    private async Task AutoApproveApprovalAsync(ApprovalViewDto ap)
+    {
+        if (string.IsNullOrEmpty(_store.HubEpoch) || _store.HubEpoch == "demo-epoch") return;
+        if (!_submittingRequestIds.Add(ap.RequestId)) return;
+        try
+        {
+            var live = _store.TryGetApproval(ap.RequestId) ?? ap;
+            ApprovalResolvedDto? resolved = null;
+            ErrorDto? err = null;
+
+            if (live.Risk.RequiresReview)
+            {
+                var (challenge, chErr) = await _pipe.BeginReviewAsync(_store.HubEpoch, live.RequestId, live.Revision);
+                if (challenge is not null)
+                {
+                    (resolved, err) = await _pipe.DecideAsync(
+                        _store.HubEpoch,
+                        live.RequestId,
+                        challenge.Revision,
+                        live.PolicyRevision,
+                        "approve_once",
+                        challenge.ReviewNonce,
+                        challenge.RiskCodes,
+                        null);
+                }
+                else
+                {
+                    err = chErr;
+                }
+            }
+            else
+            {
+                (resolved, err) = await _pipe.DecideAsync(
+                    _store.HubEpoch,
+                    live.RequestId,
+                    live.Revision,
+                    live.PolicyRevision,
+                    "approve_once",
+                    null,
+                    null,
+                    null);
+
+                if (resolved is null && err is not null && string.Equals(err.Code, "review_required", StringComparison.OrdinalIgnoreCase))
+                {
+                    var latest = _store.TryGetApproval(live.RequestId) ?? live;
+                    var (challenge, chErr) = await _pipe.BeginReviewAsync(_store.HubEpoch, latest.RequestId, latest.Revision);
+                    if (challenge is not null)
+                    {
+                        (resolved, err) = await _pipe.DecideAsync(
+                            _store.HubEpoch,
+                            latest.RequestId,
+                            challenge.Revision,
+                            latest.PolicyRevision,
+                            "approve_once",
+                            challenge.ReviewNonce,
+                            challenge.RiskCodes,
+                            null);
+                    }
+                    else if (chErr is not null)
+                    {
+                        err = chErr;
+                    }
+                }
+            }
+
+            if (resolved is not null)
+            {
+                _store.ApplyApprovalResolved(resolved);
+            }
+            else if (err is not null)
+            {
+                LogDecideError("auto_approve_session", live, err);
+                if (IsTerminalError(err.Code))
+                {
+                    _store.RemoveStaleApproval(live.RequestId);
+                }
+            }
+        }
+        finally
+        {
+            _submittingRequestIds.Remove(ap.RequestId);
+        }
+    }
+
     private void SettingsDemo_Click(object sender, RoutedEventArgs e)
     {
         _store.LoadDemoData();
@@ -2293,6 +2651,35 @@ public sealed partial class QuickFlyoutWindow : Window
     private void OpenRuntimeDir_Click(object sender, RoutedEventArgs e)
     {
         Win32Shell.OpenFolderInExplorer(ComponentRegistry.ResolveDataRoot());
+    }
+
+    private void OpenNoticeFromSettings_Click(object sender, RoutedEventArgs e)
+        => ShowNoticeSubView(fromSettings: true);
+
+    private void ShowNoticeSubView(bool fromSettings)
+    {
+        DisarmClearHistory();
+        _noticeReturnToSettings = fromSettings;
+        MainView.Visibility = Visibility.Collapsed;
+        ReviewView.Visibility = Visibility.Collapsed;
+        HistoryView.Visibility = Visibility.Collapsed;
+        SettingsView.Visibility = Visibility.Collapsed;
+        AlertSettingsView.Visibility = Visibility.Collapsed;
+        ComponentsView.Visibility = Visibility.Collapsed;
+        NoticeView.Visibility = Visibility.Visible;
+        NoticeBackBtn.Visibility = fromSettings ? Visibility.Visible : Visibility.Collapsed;
+        NoticeAcceptBtn.Visibility = fromSettings ? Visibility.Collapsed : Visibility.Visible;
+        NoticeScrollViewer.ChangeView(null, 0, null, disableAnimation: true);
+        DispatcherQueue.TryEnqueue(() => NoticeScrollViewer.ChangeView(null, 0, null, disableAnimation: true));
+    }
+
+    private void NoticeBack_Click(object sender, RoutedEventArgs e) => ShowSettingsSubView();
+
+    private void NoticeAccept_Click(object sender, RoutedEventArgs e)
+    {
+        _store.AcknowledgeFirstRunNotice();
+        ShowMainSubView();
+        RefreshUi();
     }
 
     private void RefreshAgents_Click(object sender, RoutedEventArgs e)

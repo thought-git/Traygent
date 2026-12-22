@@ -57,7 +57,7 @@ impl AntigravityAdapter {
             ToolCategory::Command => {
                 if let Some(cmd) = tool.command.as_deref().map(str::trim)
                     && !cmd.is_empty()
-                    && cmd.len() <= 256
+                    && cmd.len() <= 2048
                     && !cmd.contains('\n')
                     && !cmd.contains('\r')
                     && !cmd.contains("[REDACTED]")
