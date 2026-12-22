@@ -26,7 +26,21 @@
       {
         "file": "%USERPROFILE%\\.gemini\\config\\plugins\\traygent\\hooks.json"
       }
-    ]
+    ],
+    "status_texts": {
+      "missing": {
+        "zh-CN": "未检测到 traygent 插件",
+        "en-US": "traygent plugin not detected"
+      },
+      "running": {
+        "zh-CN": "独立插件已接入 · 应用运行中",
+        "en-US": "Standalone plugin connected · Running"
+      },
+      "stopped": {
+        "zh-CN": "独立插件已就绪 · 应用未启动",
+        "en-US": "Standalone plugin ready · App not running"
+      }
+    }
   },
   "window_match": {
     "process_names": ["Antigravity.exe"],

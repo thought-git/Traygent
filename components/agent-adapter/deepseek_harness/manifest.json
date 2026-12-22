@@ -31,7 +31,21 @@
         "file": "%USERPROFILE%\\.dsh\\traygent-hooks.json",
         "contains": "dock-hook"
       }
-    ]
+    ],
+    "status_texts": {
+      "missing": {
+        "zh-CN": "未检测到 dsh-traygent 插件",
+        "en-US": "dsh-traygent plugin not detected"
+      },
+      "running": {
+        "zh-CN": "Cordis 插件已接入 · 应用运行中",
+        "en-US": "Cordis plugin connected · Running"
+      },
+      "stopped": {
+        "zh-CN": "Cordis 插件已就绪 · 应用未启动",
+        "en-US": "Cordis plugin ready · App not running"
+      }
+    }
   },
   "window_match": {
     "process_names": ["DeepSeek Harness.exe", "WindowsTerminal.exe"],

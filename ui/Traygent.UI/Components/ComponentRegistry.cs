@@ -30,11 +30,19 @@ public sealed class InstalledMarkerDto
     [JsonPropertyName("contains")] public string? Contains { get; set; }
 }
 
+public sealed class ProbeStatusTextsDto
+{
+    [JsonPropertyName("missing")] public Dictionary<string, string>? Missing { get; set; }
+    [JsonPropertyName("running")] public Dictionary<string, string>? Running { get; set; }
+    [JsonPropertyName("stopped")] public Dictionary<string, string>? Stopped { get; set; }
+}
+
 public sealed class AgentDetectDto
 {
     [JsonPropertyName("exe_hints")] public List<string>? ExeHints { get; set; }
     [JsonPropertyName("config_dir")] public string? ConfigDir { get; set; }
     [JsonPropertyName("installed_markers")] public List<InstalledMarkerDto>? InstalledMarkers { get; set; }
+    [JsonPropertyName("status_texts")] public ProbeStatusTextsDto? StatusTexts { get; set; }
 }
 
 public sealed class IdentifyPathRuleDto

@@ -46,6 +46,16 @@ pub struct InstalledMarker {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ProbeStatusTexts {
+    #[serde(default)]
+    pub missing: HashMap<String, String>,
+    #[serde(default)]
+    pub running: HashMap<String, String>,
+    #[serde(default)]
+    pub stopped: HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct AgentDetectSpec {
     #[serde(default)]
     pub exe_hints: Vec<String>,
@@ -53,6 +63,8 @@ pub struct AgentDetectSpec {
     pub config_dir: Option<String>,
     #[serde(default)]
     pub installed_markers: Vec<InstalledMarker>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_texts: Option<ProbeStatusTexts>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]

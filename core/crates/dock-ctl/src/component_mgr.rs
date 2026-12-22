@@ -484,8 +484,9 @@ pub fn install_component(
     });
 
     if version_dir.exists() {
-        fs::remove_dir_all(&version_dir)
-            .map_err(|e| format!("failed to replace existing version dir: {e}"))?;
+        // If the host process is running and locks an existing directory handle, ignore removal error
+        // and fall back to in-place file overwrite below.
+        let _ = fs::remove_dir_all(&version_dir);
     }
     copy_dir_recursive(&staged_dir, &version_dir)
         .map_err(|e| format!("failed to copy component files: {e}"))?;
@@ -799,26 +800,36 @@ fn apply_host_bridge(
         "dsh_cordis_plugin" => {
             let plugin_dir = entry_path.ok_or("dsh_cordis_plugin requires bridge.entry")?;
             write_dsh_runtime_hint(&plugin_dir, actions);
+            let mut linked_via_cli = false;
             if let Some(dsh_cmd) = crate::agents::resolve_dsh_cmd() {
                 let link_arg = format!("link:{}", plugin_dir.display());
-                let out = run_dsh_plugin_cmd(&dsh_cmd, &["plugin", "--profile", "desktop", "add", &link_arg])?;
-                if !out.status.success() {
-                    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                    let detail = if !stderr.is_empty() { stderr } else { stdout };
-                    return Err(format!("dsh plugin add failed: {detail}"));
+                if let Ok(out) = run_dsh_plugin_cmd(&dsh_cmd, &["plugin", "--profile", "desktop", "add", &link_arg])
+                    && out.status.success()
+                {
+                    ensure_dsh_desktop_bundle(&home, "dsh-traygent", true, actions)?;
+                    actions.push(format!(
+                        "linked DeepSeek Harness plugin via {} -> {}",
+                        dsh_cmd.display(),
+                        plugin_dir.display()
+                    ));
+                    linked_via_cli = true;
                 }
-                ensure_dsh_desktop_bundle(&home, "dsh-traygent", true, actions)?;
-                actions.push(format!(
-                    "linked DeepSeek Harness plugin via {} -> {}",
-                    dsh_cmd.display(),
-                    plugin_dir.display()
-                ));
-            } else {
-                actions.push(format!(
-                    "DeepSeek Harness CLI (dsh.cmd) not found in PATH/registry; plugin unpacked at {} (set DEEPSEEK_HARNESS_DIR and reinstall to auto-link)",
-                    plugin_dir.display()
-                ));
+            }
+            if !linked_via_cli {
+                // When DeepSeek Harness Desktop is currently running, `dsh plugin add` can fail due to
+                // profile lock/EBUSY. Fall back to declarative desktop package.json linking so install
+                // succeeds immediately and activates cleanly on next DeepSeek Harness restart.
+                if link_dsh_desktop_package_json(&home, "dsh-traygent", &plugin_dir, actions)? {
+                    actions.push(format!(
+                        "linked DeepSeek Harness plugin declaratively -> {} (restart DeepSeek Harness to activate)",
+                        plugin_dir.display()
+                    ));
+                } else {
+                    actions.push(format!(
+                        "DeepSeek Harness desktop profile not found; plugin unpacked at {}",
+                        plugin_dir.display()
+                    ));
+                }
             }
         }
         _ => {
@@ -921,6 +932,73 @@ fn write_dsh_runtime_hint(plugin_dir: &Path, actions: &mut Vec<String>) {
     }
     let root_hint = data_root.join("traygent-runtime.json");
     let _ = write_atomic(&root_hint, &serialized);
+}
+
+fn link_dsh_desktop_package_json(
+    home: &Path,
+    pkg_name: &str,
+    plugin_dir: &Path,
+    actions: &mut Vec<String>,
+) -> Result<bool, String> {
+    let profile_dir = home.join(".dsh").join("profiles").join("desktop");
+    let pkg_path = profile_dir.join("package.json");
+    if !pkg_path.exists() {
+        return Ok(false);
+    }
+    let raw = fs::read_to_string(&pkg_path).map_err(|e| e.to_string())?;
+    let mut doc: serde_json::Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+    let slash_path = plugin_dir.to_string_lossy().replace('\\', "/");
+    let link_val = format!("link:{slash_path}");
+
+    if let Some(root_obj) = doc.as_object_mut() {
+        let deps = root_obj
+            .entry("dependencies")
+            .or_insert_with(|| serde_json::json!({}));
+        if let Some(deps_obj) = deps.as_object_mut() {
+            deps_obj.insert(pkg_name.to_string(), serde_json::Value::String(link_val));
+        }
+    }
+
+    if let Some(bundles) = doc
+        .get_mut("dsh")
+        .and_then(|v| v.get_mut("profile"))
+        .and_then(|v| v.get_mut("bundles"))
+        .and_then(|v| v.as_array_mut())
+    {
+        if !bundles.iter().any(|v| v.as_str() == Some(pkg_name)) {
+            bundles.push(serde_json::Value::String(pkg_name.to_string()));
+        }
+    }
+
+    write_with_backup(&pkg_path, &serde_json::to_string_pretty(&doc).unwrap())
+        .map_err(|e| e.to_string())?;
+
+    // Best-effort refresh node_modules junction when unlocked (DSH reconciles links on restart regardless).
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let nm_dir = profile_dir.join("node_modules");
+        if nm_dir.exists() {
+            let link_path = nm_dir.join(pkg_name);
+            let _ = Command::new("cmd.exe")
+                .args(["/D", "/C", "rmdir"])
+                .arg(&link_path)
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+            if !link_path.exists() {
+                let _ = Command::new("cmd.exe")
+                    .args(["/D", "/C", "mklink", "/J"])
+                    .arg(&link_path)
+                    .arg(plugin_dir)
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output();
+            }
+        }
+    }
+
+    actions.push(format!("updated {} with {pkg_name}", pkg_path.display()));
+    Ok(true)
 }
 
 fn ensure_dsh_desktop_bundle(

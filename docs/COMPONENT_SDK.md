@@ -120,7 +120,12 @@ agent-myagent/
         "file": "%USERPROFILE%\\.myagent\\hooks.json",
         "contains": "adapter-myagent"
       }
-    ]
+    ],
+    "status_texts": {
+      "missing": { "zh-CN": "未检测到 My Agent 插件", "en-US": "My Agent hook not detected" },
+      "running": { "zh-CN": "已接入 · 应用运行中", "en-US": "Connected · Running" },
+      "stopped": { "zh-CN": "已就绪 · 应用未启动", "en-US": "Ready · App not running" }
+    }
   },
   "window_match": {
     "process_names": ["MyAgent.exe"],

@@ -838,20 +838,44 @@ public static class Win32Shell
 
     private static string FormatProbeDetail(InstalledAgentComponent comp, bool configured, bool running)
     {
-        var (missingKey, runKey, stopKey) = comp.Id switch
+        var texts = comp.Manifest.Detect?.StatusTexts;
+        var map = !configured ? texts?.Missing : (running ? texts?.Running : texts?.Stopped);
+        var custom = PickComponentLocalizedText(map);
+        if (!string.IsNullOrWhiteSpace(custom))
         {
-            "antigravity" => ("probe.ag_missing", "probe.ag_running", "probe.ag_stopped"),
-            "codex" => ("probe.cx_missing", "probe.cx_running", "probe.cx_stopped"),
-            "deepseek_harness" => ("probe.dsh_missing", "probe.dsh_running", "probe.dsh_stopped"),
-            _ => (null, null, null)
-        };
-        if (missingKey is not null)
-        {
-            return !configured ? Loc.T(missingKey) : (running ? Loc.T(runKey!) : Loc.T(stopKey!));
+            return custom;
         }
         return !configured
             ? Loc.F("probe.missing_generic", comp.DisplayName)
             : (running ? Loc.T("probe.running_generic") : Loc.T("probe.stopped_generic"));
+    }
+
+    /// <summary>
+    /// Resolves a component-provided localized string for the current active UI locale
+    /// (exact match or language-prefix match). Returns null when the component does not
+    /// provide a translation for the active locale so Traygent falls back to its own
+    /// translated generic keys rather than showing English text inside a non-English UI.
+    /// </summary>
+    private static string? PickComponentLocalizedText(Dictionary<string, string>? map)
+    {
+        if (map is null || map.Count == 0) return null;
+        var active = Loc.ActiveLocale;
+        if (map.TryGetValue(active, out var exact) && !string.IsNullOrWhiteSpace(exact))
+        {
+            return exact;
+        }
+        var dash = active.IndexOf('-');
+        var prefix = dash > 0 ? active[..dash] : active;
+        foreach (var kv in map)
+        {
+            if (string.IsNullOrWhiteSpace(kv.Value)) continue;
+            if (kv.Key.Equals(prefix, StringComparison.OrdinalIgnoreCase)
+                || kv.Key.StartsWith(prefix + "-", StringComparison.OrdinalIgnoreCase))
+            {
+                return kv.Value;
+            }
+        }
+        return null;
     }
 
     private static bool IsAnyProcessRunning(string processName)

@@ -33,7 +33,21 @@
         "file": "%USERPROFILE%\\.codex\\hooks.json",
         "contains": "dock-hook"
       }
-    ]
+    ],
+    "status_texts": {
+      "missing": {
+        "zh-CN": "未检测到 Codex hooks.json",
+        "en-US": "Codex hooks.json not detected"
+      },
+      "running": {
+        "zh-CN": "hooks.json 已接入 · 应用运行中",
+        "en-US": "hooks.json connected · Running"
+      },
+      "stopped": {
+        "zh-CN": "hooks.json 已就绪 · 应用未启动",
+        "en-US": "hooks.json ready · App not running"
+      }
+    }
   },
   "window_match": {
     "process_names": ["ChatGPT.exe", "codex.exe", "WindowsTerminal.exe"],
