@@ -240,7 +240,11 @@ public sealed partial class QuickFlyoutWindow
 
         if (fetchRegistry)
         {
-            var (idx, src, err) = await ComponentManagerClient.FetchRegistryAsync();
+            var regTask = ComponentManagerClient.FetchRegistryAsync();
+            var appTask = ComponentManagerClient.CheckAppUpdateAsync();
+            await Task.WhenAll(regTask, appTask);
+            var (idx, src, err) = regTask.Result;
+            var appRes = appTask.Result;
             if (idx is not null)
             {
                 _cachedRegistry = idx;
@@ -248,7 +252,19 @@ public sealed partial class QuickFlyoutWindow
                 if (notifyUser)
                 {
                     var updates = CountAvailableUpdates();
-                    ShowToast(Loc.F("comp.toast_checked", updates));
+                    var conflicts = CountRegistryConflicts();
+                    if (appRes.Ok && appRes.HasUpdate && !string.IsNullOrWhiteSpace(appRes.LatestVersion))
+                    {
+                        ShowToast(Loc.F("comp.toast_checked_with_app", appRes.LatestVersion!, updates));
+                    }
+                    else if (conflicts > 0)
+                    {
+                        ShowToast(Loc.F("comp.toast_checked_conflicts", updates, conflicts));
+                    }
+                    else
+                    {
+                        ShowToast(Loc.F("comp.toast_checked", updates));
+                    }
                 }
             }
             else if (notifyUser && !string.IsNullOrWhiteSpace(err))
@@ -290,12 +306,28 @@ public sealed partial class QuickFlyoutWindow
             var inst = _installedComps.FirstOrDefault(x =>
                 string.Equals(x.Kind, reg.Kind, StringComparison.OrdinalIgnoreCase) &&
                 string.Equals(x.Id, reg.Id, StringComparison.OrdinalIgnoreCase));
-            if (inst is not null && ComponentManagerClient.IsNewerVersion(reg.Version, inst.ActiveVersion))
+            if (inst is not null
+                && ComponentManagerClient.IsNewerVersion(reg.Version, inst.ActiveVersion)
+                && ComponentManagerClient.CheckCompatibility(reg.MinCoreVersion, reg.ProtocolVersion).Compatible)
             {
                 count++;
             }
         }
         return count;
+    }
+
+    private int CountRegistryConflicts()
+    {
+        var conflicts = ComponentManagerClient.CountInstalledConflicts();
+        if (_cachedRegistry is null) return conflicts;
+        foreach (var reg in _cachedRegistry.Components)
+        {
+            if (!ComponentManagerClient.CheckCompatibility(reg.MinCoreVersion, reg.ProtocolVersion).Compatible)
+            {
+                conflicts++;
+            }
+        }
+        return conflicts;
     }
 
     private void RenderComponentsList()
@@ -357,64 +389,93 @@ public sealed partial class QuickFlyoutWindow
         var trustTier = inst?.TrustTier ?? rem?.TrustTier ?? "community";
         var author = !string.IsNullOrWhiteSpace(inst?.Author) ? inst!.Author : (rem?.Author ?? "");
         var hasUpdate = inst is not null && rem is not null && ComponentManagerClient.IsNewerVersion(rem.Version, inst.ActiveVersion);
+        var compat = rem is not null
+            ? ComponentManagerClient.CheckCompatibility(rem.MinCoreVersion, rem.ProtocolVersion)
+            : new CompatibilityResult(true);
 
         var body = new StackPanel { Spacing = 8 };
 
-        // Row 1: Title + Version + Trust badge + Status badge
+        // Row 1: Title (truncated cleanly) + Version + Trust badge + Status badge
         var topRow = new Grid { ColumnSpacing = 8 };
         topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        var titleStack = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
-        if (isAgent)
-        {
-            titleStack.Children.Add(new Microsoft.UI.Xaml.Shapes.Ellipse
+        var titleGrid = new Grid { ColumnSpacing = 5, VerticalAlignment = VerticalAlignment.Center };
+        titleGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        titleGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        titleGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        titleGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        FrameworkElement leadIcon = isAgent
+            ? new Microsoft.UI.Xaml.Shapes.Ellipse
             {
                 Width = 8,
                 Height = 8,
                 Fill = new SolidColorBrush(AgentBrandColor(id)),
                 VerticalAlignment = VerticalAlignment.Center
-            });
-        }
-        else
-        {
-            titleStack.Children.Add(new FontIcon
+            }
+            : new FontIcon
             {
                 Glyph = "\uE774",
                 FontSize = 12,
                 VerticalAlignment = VerticalAlignment.Center,
                 Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
-            });
-        }
-        titleStack.Children.Add(new TextBlock
+            };
+        Grid.SetColumn(leadIcon, 0);
+        titleGrid.Children.Add(leadIcon);
+
+        var nameTb = new TextBlock
         {
             Text = displayName,
             FontSize = 13,
             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            MaxLines = 1,
             TextLineBounds = TextLineBounds.Tight,
             VerticalAlignment = VerticalAlignment.Center
-        });
-        titleStack.Children.Add(new TextBlock
+        };
+        ToolTipService.SetToolTip(nameTb, displayName);
+        Grid.SetColumn(nameTb, 1);
+        titleGrid.Children.Add(nameTb);
+
+        var verTb = new TextBlock
         {
             Text = $"v{version}",
             FontSize = 10.5,
             Foreground = (Brush)Application.Current.Resources["TextFillColorTertiaryBrush"],
             VerticalAlignment = VerticalAlignment.Center
-        });
+        };
+        Grid.SetColumn(verTb, 2);
+        titleGrid.Children.Add(verTb);
 
         var isOfficial = string.Equals(trustTier, "official", StringComparison.OrdinalIgnoreCase);
-        titleStack.Children.Add(BuildStatusBadge(
+        var trustBadge = BuildStatusBadge(
             isOfficial ? Loc.T("comp.trust_official") : Loc.T("comp.trust_community"),
             isOfficial
                 ? Windows.UI.Color.FromArgb(255, 66, 153, 255)
-                : Windows.UI.Color.FromArgb(255, 168, 132, 245)));
-        topRow.Children.Add(titleStack);
+                : Windows.UI.Color.FromArgb(255, 168, 132, 245));
+        Grid.SetColumn(trustBadge, 3);
+        titleGrid.Children.Add(trustBadge);
+        topRow.Children.Add(titleGrid);
 
-        var (badgeText, badgeColor) = ResolveComponentBadge(isAgent, id, inst, rem, bridge, hasUpdate);
+        var (badgeText, badgeColor) = !compat.Compatible
+            ? (Loc.T("comp.badge_conflict"), Windows.UI.Color.FromArgb(255, 232, 90, 99))
+            : ResolveComponentBadge(isAgent, id, inst, rem, bridge, hasUpdate);
         var statusBadge = BuildStatusBadge(badgeText, badgeColor);
         Grid.SetColumn(statusBadge, 1);
         topRow.Children.Add(statusBadge);
         body.Children.Add(topRow);
+
+        if (!compat.Compatible && !string.IsNullOrWhiteSpace(compat.ConflictReasonKey))
+        {
+            body.Children.Add(new TextBlock
+            {
+                Text = Loc.F(compat.ConflictReasonKey!, compat.Detail ?? ""),
+                FontSize = 11.5,
+                TextWrapping = TextWrapping.Wrap,
+                Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 232, 90, 99))
+            });
+        }
 
         // Row 2: Subtitle (live bridge status or author/summary)
         var subText = bridge?.Detail;
@@ -448,12 +509,14 @@ public sealed partial class QuickFlyoutWindow
             var installBtn = new Button
             {
                 Style = accentStyle,
+                IsEnabled = compat.Compatible,
                 Padding = new Thickness(10, 5, 10, 5),
                 CornerRadius = new CornerRadius(6),
                 Content = new TextBlock
                 {
                     Text = isAgent ? Loc.T("comp.btn_install") : Loc.T("comp.btn_install_locale"),
                     FontSize = 11.5,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
                     TextLineBounds = TextLineBounds.Tight
                 }
             };
@@ -467,12 +530,14 @@ public sealed partial class QuickFlyoutWindow
                 var updBtn = new Button
                 {
                     Style = accentStyle,
+                    IsEnabled = compat.Compatible,
                     Padding = new Thickness(10, 5, 10, 5),
                     CornerRadius = new CornerRadius(6),
                     Content = new TextBlock
                     {
                         Text = Loc.F("comp.btn_update", rem.Version),
                         FontSize = 11.5,
+                        TextTrimming = TextTrimming.CharacterEllipsis,
                         TextLineBounds = TextLineBounds.Tight
                     }
                 };

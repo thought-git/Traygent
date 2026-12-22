@@ -71,6 +71,8 @@ public sealed partial class QuickFlyoutWindow : Window
     private long _lastToggleTickMs;
     private bool _bindTaskbarOwnerForCurrentOpen = true;
     private bool _noticeReturnToSettings;
+    private string _latestReleaseUrl = ComponentManagerClient.ReleasesPageUrl;
+    private bool _checkingAppUpdate;
     private string? _armedAutoApproveSessionKey;
     private int _autoApproveArmVersion;
 
@@ -177,6 +179,8 @@ public sealed partial class QuickFlyoutWindow : Window
         SettingsAgStrictSub.Text = Loc.T("settings.ag_strict_sub");
         SettingsSkipAckTitle.Text = Loc.T("settings.skip_ack_title");
         SettingsSkipAckSub.Text = Loc.T("settings.skip_ack_sub");
+        SettingsCheckUpdateLabel.Text = Loc.T("settings.check_update");
+        SettingsOpenReleaseLabel.Text = Loc.T("settings.download_update");
         SettingsOpenRuntimeLabel.Text = Loc.T("settings.open_runtime");
         SettingsOpenNoticeLabel.Text = Loc.T("settings.open_notice");
         NoticeHeaderLabel.Text = Loc.T("notice.header");
@@ -804,13 +808,20 @@ public sealed partial class QuickFlyoutWindow : Window
         };
     }
 
-    private static TextBlock BuildCenteredTabLabel(string text) => new()
+    private static TextBlock BuildCenteredTabLabel(string text)
     {
-        Text = text,
-        TextLineBounds = TextLineBounds.Tight,
-        VerticalAlignment = VerticalAlignment.Center,
-        HorizontalAlignment = HorizontalAlignment.Center
-    };
+        var tb = new TextBlock
+        {
+            Text = text,
+            TextLineBounds = TextLineBounds.Tight,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            MaxLines = 1,
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        ToolTipService.SetToolTip(tb, text);
+        return tb;
+    }
 
     private static Border BuildStatusBadge(string text, Windows.UI.Color color)
     {
@@ -2651,6 +2662,101 @@ public sealed partial class QuickFlyoutWindow : Window
     private void OpenRuntimeDir_Click(object sender, RoutedEventArgs e)
     {
         Win32Shell.OpenFolderInExplorer(ComponentRegistry.ResolveDataRoot());
+    }
+
+    private async void SettingsCheckUpdate_Click(object sender, RoutedEventArgs e)
+    {
+        if (_checkingAppUpdate) return;
+        _checkingAppUpdate = true;
+        SettingsCheckUpdateBtn.IsEnabled = false;
+        SettingsUpdateStatusText.Visibility = Visibility.Visible;
+        SettingsUpdateStatusText.Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
+        SettingsUpdateStatusText.Text = Loc.T("settings.update_checking");
+        SettingsOpenReleaseBtn.Visibility = Visibility.Collapsed;
+        try
+        {
+            var appTask = ComponentManagerClient.CheckAppUpdateAsync();
+            var regTask = ComponentManagerClient.FetchRegistryAsync();
+            var listTask = ComponentManagerClient.ListInstalledAsync();
+            await Task.WhenAll(appTask, regTask, listTask);
+
+            var appRes = appTask.Result;
+            var (idx, src, _) = regTask.Result;
+            var installed = listTask.Result;
+            if (idx is not null)
+            {
+                _cachedRegistry = idx;
+                _cachedRegistrySource = src;
+                _installedComps = installed;
+            }
+
+            var compUpdates = 0;
+            var conflicts = ComponentManagerClient.CountInstalledConflicts();
+            if (idx is not null)
+            {
+                foreach (var reg in idx.Components)
+                {
+                    var compat = ComponentManagerClient.CheckCompatibility(reg.MinCoreVersion, reg.ProtocolVersion);
+                    var inst = installed.FirstOrDefault(x =>
+                        string.Equals(x.Kind, reg.Kind, StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(x.Id, reg.Id, StringComparison.OrdinalIgnoreCase));
+                    if (inst is not null && ComponentManagerClient.IsNewerVersion(reg.Version, inst.ActiveVersion))
+                    {
+                        if (compat.Compatible) compUpdates++;
+                        else conflicts++;
+                    }
+                }
+            }
+
+            var parts = new List<string>();
+            if (appRes.Ok && appRes.HasUpdate && !string.IsNullOrWhiteSpace(appRes.LatestVersion))
+            {
+                parts.Add(Loc.F("settings.update_app_available", appRes.LatestVersion!));
+                _latestReleaseUrl = appRes.ReleaseUrl ?? ComponentManagerClient.ReleasesPageUrl;
+                SettingsOpenReleaseBtn.Visibility = Visibility.Visible;
+            }
+            else if (appRes.Ok)
+            {
+                parts.Add(Loc.F("settings.update_app_latest", appRes.CurrentVersion));
+            }
+            else
+            {
+                parts.Add(Loc.F("settings.update_app_failed", appRes.Error ?? "network"));
+            }
+
+            if (idx is not null)
+            {
+                parts.Add(compUpdates > 0
+                    ? Loc.F("settings.update_comps_available", compUpdates)
+                    : Loc.T("settings.update_comps_latest"));
+            }
+
+            if (conflicts > 0)
+            {
+                parts.Add(Loc.F("settings.update_conflicts", conflicts));
+                SettingsUpdateStatusText.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 232, 90, 99));
+            }
+
+            SettingsUpdateStatusText.Text = string.Join(" · ", parts);
+        }
+        finally
+        {
+            _checkingAppUpdate = false;
+            SettingsCheckUpdateBtn.IsEnabled = true;
+        }
+    }
+
+    private void OpenLatestRelease_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = _latestReleaseUrl,
+                UseShellExecute = true
+            });
+        }
+        catch { }
     }
 
     private void OpenNoticeFromSettings_Click(object sender, RoutedEventArgs e)

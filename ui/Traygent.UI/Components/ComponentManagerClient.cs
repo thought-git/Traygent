@@ -62,14 +62,40 @@ public sealed record ComponentOpResult(
     string? Version = null,
     Dictionary<string, string>? PostInstallNotice = null);
 
+public sealed record AppUpdateCheckResult(
+    bool Ok,
+    bool HasUpdate,
+    string CurrentVersion,
+    string? LatestVersion,
+    string? ReleaseUrl,
+    string? Error = null);
+
+public sealed record CompatibilityResult(
+    bool Compatible,
+    string? ConflictReasonKey = null,
+    string? Detail = null);
+
 /// <summary>
 /// Asynchronous UI bridge to `dock-ctl component ...` and remote/local `registry.json` indices.
 /// Runs all package verification, download, install, rollback, and uninstall operations off the UI thread.
 /// </summary>
 public static class ComponentManagerClient
 {
-    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(15) };
+    public const string CurrentCoreVersion = "1.0.1";
+    public const int CurrentProtocolVersion = 1;
+    public const string OfficialRegistryUrl = "https://raw.githubusercontent.com/thought-git/Traygent-Registry/main/registry.json";
+    public const string LatestReleaseApiUrl = "https://api.github.com/repos/thought-git/Traygent/releases/latest";
+    public const string ReleasesPageUrl = "https://github.com/thought-git/Traygent/releases";
+
+    private static readonly HttpClient Http = CreateHttpClient();
     private static readonly JsonSerializerOptions JsonOpts = new() { PropertyNameCaseInsensitive = true };
+
+    private static HttpClient CreateHttpClient()
+    {
+        var client = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+        client.DefaultRequestHeaders.UserAgent.ParseAdd($"Traygent/{CurrentCoreVersion}");
+        return client;
+    }
 
     public static string? FindDockCtlExe()
     {
@@ -87,7 +113,11 @@ public static class ComponentManagerClient
     {
         var envUrl = Environment.GetEnvironmentVariable("TRAYGENT_REGISTRY_URL");
         if (!string.IsNullOrWhiteSpace(envUrl)) return envUrl.Trim();
+        return OfficialRegistryUrl;
+    }
 
+    private static string? ResolveLocalRegistryFallback()
+    {
         var baseDir = AppContext.BaseDirectory;
         string[] localCandidates =
         [
@@ -96,6 +126,62 @@ public static class ComponentManagerClient
             Path.GetFullPath(Path.Combine(baseDir, @"..\..\..\..\..\..\dist\components\registry.json")),
         ];
         return localCandidates.FirstOrDefault(File.Exists);
+    }
+
+    public static async Task<AppUpdateCheckResult> CheckAppUpdateAsync()
+    {
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, LatestReleaseApiUrl);
+            req.Headers.Accept.ParseAdd("application/vnd.github+json");
+            using var resp = await Http.SendAsync(req);
+            if (!resp.IsSuccessStatusCode)
+            {
+                return new AppUpdateCheckResult(false, false, CurrentCoreVersion, null, ReleasesPageUrl, $"HTTP {(int)resp.StatusCode}");
+            }
+            var json = await resp.Content.ReadAsStringAsync();
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            var tag = root.TryGetProperty("tag_name", out var tagEl) ? tagEl.GetString() : null;
+            var htmlUrl = root.TryGetProperty("html_url", out var urlEl) ? urlEl.GetString() : ReleasesPageUrl;
+            if (string.IsNullOrWhiteSpace(tag))
+            {
+                return new AppUpdateCheckResult(false, false, CurrentCoreVersion, null, ReleasesPageUrl, "Missing tag_name");
+            }
+            var latestClean = tag.Trim().TrimStart('v', 'V');
+            var hasUpdate = IsNewerVersion(latestClean, CurrentCoreVersion);
+            return new AppUpdateCheckResult(true, hasUpdate, CurrentCoreVersion, latestClean, htmlUrl ?? ReleasesPageUrl);
+        }
+        catch (Exception ex)
+        {
+            return new AppUpdateCheckResult(false, false, CurrentCoreVersion, null, ReleasesPageUrl, ex.Message);
+        }
+    }
+
+    public static CompatibilityResult CheckCompatibility(string? minCoreVersion, int? protocolVersion)
+    {
+        if (protocolVersion is > 0 && protocolVersion.Value != CurrentProtocolVersion)
+        {
+            return new CompatibilityResult(false, "comp.conflict_protocol", $"v{protocolVersion.Value}");
+        }
+        if (!string.IsNullOrWhiteSpace(minCoreVersion) && IsNewerVersion(minCoreVersion, CurrentCoreVersion))
+        {
+            return new CompatibilityResult(false, "comp.conflict_min_core", $"v{minCoreVersion.Trim().TrimStart('v', 'V')}");
+        }
+        return new CompatibilityResult(true);
+    }
+
+    public static int CountInstalledConflicts()
+    {
+        var conflicts = 0;
+        foreach (var ag in ComponentRegistry.Agents)
+        {
+            if (!CheckCompatibility(ag.Manifest.MinCoreVersion, ag.Manifest.ProtocolVersion).Compatible)
+            {
+                conflicts++;
+            }
+        }
+        return conflicts;
     }
 
     public static async Task<List<InstalledComponentDto>> ListInstalledAsync()
@@ -221,6 +307,24 @@ public static class ComponentManagerClient
         }
         catch (Exception ex)
         {
+            // If remote registry failed (offline/network error), gracefully fall back to any local registry.json.
+            if (string.IsNullOrWhiteSpace(source))
+            {
+                var local = ResolveLocalRegistryFallback();
+                if (!string.IsNullOrWhiteSpace(local) && File.Exists(local))
+                {
+                    try
+                    {
+                        var localJson = await File.ReadAllTextAsync(local);
+                        var parsedLocal = JsonSerializer.Deserialize<RegistryIndexDto>(localJson, JsonOpts);
+                        if (parsedLocal is not null)
+                        {
+                            return (parsedLocal, local, null);
+                        }
+                    }
+                    catch { }
+                }
+            }
             return (null, target, ex.Message);
         }
     }

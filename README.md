@@ -2,6 +2,14 @@
   <img src="assets/icons/Traygent-256.png" alt="Traygent" width="96" height="96" />
 </p>
 
+<p align="center">
+  <strong>English</strong> |
+  <a href="README.zh-CN.md">简体中文</a> |
+  <a href="README.zh-TW.md">繁體中文</a> |
+  <a href="README.ja-JP.md">日本語</a> |
+  <a href="README.ko-KR.md">한국어</a>
+</p>
+
 # Traygent (v1.0.1)
 
 > A lightweight Windows 11 taskbar-left efficiency widget for monitoring, approving, answering, and jumping across multiple AI coding agents — built with **Rust** (`dock-hub` / `dock-ctl` / standalone adapters) + **WinUI 3** (`Traygent.UI`).
@@ -66,9 +74,13 @@ Outputs are generated under `dist/`:
 
 ---
 
-## Extending with Community Components & Translations
+## Component Registry & Community Extensions / 组件库与社区扩展
 
-Both new AI agent adapters (`kind: "agent-adapter"`) and additional UI languages (`kind: "locale-pack"`) use the exact same `.tgcomp` specification. See [docs/COMPONENT_SDK.md](docs/COMPONENT_SDK.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
+- **Official & Community Component Registry**: [thought-git/Traygent-Registry](https://github.com/thought-git/Traygent-Registry)
+  - Hosts official agent adapters (`Antigravity`, `Codex`, `DeepSeek Harness`) and community language packs (`zh-TW`, `ja-JP`, `ko-KR`, `de-DE`, `es-ES`, `fr-FR`, `it-IT`, `pt-BR`, `ru-RU`).
+  - Traygent checks both **Core App updates** and **Component updates** (with automatic **version/protocol conflict detection**) directly inside **Settings → Check App & Component Updates** and **Components & Updates**.
+  - **AI-Assisted Translation Notice**: The community language packs and non-English/Simplified-Chinese READMEs were generated with AI assistance for reference. If you notice any inaccuracies or unnatural phrasing, Pull Requests are warmly welcome at [Traygent-Registry](https://github.com/thought-git/Traygent-Registry)!
+- Both new AI agent adapters (`kind: "agent-adapter"`) and additional UI languages (`kind: "locale-pack"`) use the exact same `.tgcomp` specification. See [docs/COMPONENT_SDK.md](docs/COMPONENT_SDK.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ---
 

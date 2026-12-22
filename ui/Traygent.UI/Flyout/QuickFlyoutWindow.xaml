@@ -32,6 +32,7 @@
                             <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                                 <Ellipse x:Name="StatusDot" Width="6" Height="6" Fill="#FF51D594" VerticalAlignment="Center" />
                                 <TextBlock x:Name="StatusText" FontSize="11" FontWeight="Medium" Text="Connecting"
+                                           TextTrimming="CharacterEllipsis" MaxWidth="112"
                                            TextLineBounds="Tight" VerticalAlignment="Center" />
                             </StackPanel>
                         </Border>
@@ -69,7 +70,7 @@
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <CheckBox x:Name="SoundEnableCheck" Content="Sound" MinWidth="0" FontSize="12"
+                        <CheckBox x:Name="SoundEnableCheck" Content="Sound" MinWidth="0" MaxWidth="136" FontSize="12"
                                   VerticalAlignment="Center" Click="SoundEnableCheck_Click" />
                         <Slider x:Name="SoundVolumeSlider" Grid.Column="1" Minimum="0" Maximum="100" StepFrequency="5"
                                 VerticalAlignment="Center" ValueChanged="SoundVolumeSlider_ValueChanged" />
@@ -150,6 +151,7 @@
                         </StackPanel>
                     </Button>
                     <TextBlock x:Name="ReviewHeaderLabel" Grid.Column="1" Text="High-Risk Review" FontSize="15" FontWeight="SemiBold"
+                               TextTrimming="CharacterEllipsis"
                                TextLineBounds="Tight" VerticalAlignment="Center" Margin="8,0" />
                     <Border Grid.Column="2" Background="#2AE85A63" BorderBrush="#66E85A63" BorderThickness="1"
                             CornerRadius="10" Padding="8,4" VerticalAlignment="Center">
@@ -243,6 +245,7 @@
                         </StackPanel>
                     </Button>
                     <TextBlock x:Name="HistoryHeaderLabel" Grid.Column="1" Text="History" FontSize="15" FontWeight="SemiBold"
+                               TextTrimming="CharacterEllipsis"
                                TextLineBounds="Tight" VerticalAlignment="Center" Margin="8,0" />
                     <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                         <Button x:Name="ExportHistoryBtn" Style="{StaticResource SubtleIconButtonStyle}"
@@ -279,6 +282,7 @@
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <TextBlock x:Name="SettingsHeaderLabel" Grid.Column="0" Text="Settings" FontSize="16" FontWeight="SemiBold"
+                               TextTrimming="CharacterEllipsis"
                                TextLineBounds="Tight" VerticalAlignment="Center" />
                     <Button Grid.Column="1" Style="{StaticResource SubtleIconButtonStyle}" Padding="8,6" Click="BackToMain_Click">
                         <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
@@ -398,7 +402,7 @@
                                             <ColumnDefinition Width="Auto" />
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
-                                        <CheckBox x:Name="SettingsSoundCheck" Content="Notification sound" MinWidth="0" FontSize="12.5"
+                                        <CheckBox x:Name="SettingsSoundCheck" Content="Notification sound" MinWidth="0" MaxWidth="148" FontSize="12.5"
                                                   VerticalAlignment="Center" Click="SettingsSoundCheck_Click" />
                                         <Slider x:Name="SettingsVolumeSlider" Grid.Column="1" Minimum="0" Maximum="100" StepFrequency="5"
                                                 VerticalAlignment="Center" ValueChanged="SettingsVolumeSlider_ValueChanged" />
@@ -430,24 +434,32 @@
                                         </Grid>
                                     </Button>
                                     <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
-                                    <Grid>
-                                        <StackPanel Spacing="2" VerticalAlignment="Center">
-                                            <TextBlock x:Name="SettingsDndTitle" Text="Do Not Disturb" FontSize="12.5" FontWeight="SemiBold" />
-                                            <TextBlock x:Name="SettingsDndSub" Text="Mute sounds and stop taskbar auto-wake" FontSize="11"
+                                    <Grid ColumnSpacing="10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+                                            <TextBlock x:Name="SettingsDndTitle" Text="Do Not Disturb" FontSize="12.5" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                            <TextBlock x:Name="SettingsDndSub" Text="Mute sounds and stop taskbar auto-wake" FontSize="11" TextWrapping="Wrap"
                                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                         </StackPanel>
-                                        <ToggleSwitch x:Name="SettingsDndSwitch" HorizontalAlignment="Right"
+                                        <ToggleSwitch x:Name="SettingsDndSwitch" Grid.Column="1" VerticalAlignment="Center"
                                                       MinWidth="0" OnContent="" OffContent=""
                                                       Toggled="SettingsDndSwitch_Toggled" />
                                     </Grid>
                                     <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
-                                    <Grid>
-                                        <StackPanel Spacing="2" VerticalAlignment="Center">
-                                            <TextBlock x:Name="SettingsPrivacyTitle" Text="Privacy Mode" FontSize="12.5" FontWeight="SemiBold" />
-                                            <TextBlock x:Name="SettingsPrivacySub" Text="Hide command summaries, file paths, and prompts" FontSize="11"
+                                    <Grid ColumnSpacing="10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+                                            <TextBlock x:Name="SettingsPrivacyTitle" Text="Privacy Mode" FontSize="12.5" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                            <TextBlock x:Name="SettingsPrivacySub" Text="Hide command summaries, file paths, and prompts" FontSize="11" TextWrapping="Wrap"
                                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                         </StackPanel>
-                                        <ToggleSwitch x:Name="SettingsPrivacySwitch" HorizontalAlignment="Right"
+                                        <ToggleSwitch x:Name="SettingsPrivacySwitch" Grid.Column="1" VerticalAlignment="Center"
                                                       MinWidth="0" OnContent="" OffContent=""
                                                       Toggled="SettingsPrivacySwitch_Toggled" />
                                     </Grid>
@@ -464,52 +476,84 @@
                                     Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                                     Padding="12,11">
                                 <StackPanel Spacing="10">
-                                    <Grid>
-                                        <StackPanel Spacing="2" VerticalAlignment="Center">
-                                            <TextBlock x:Name="SettingsAutoStartTitle" Text="Launch at Startup" FontSize="12.5" FontWeight="SemiBold" />
-                                            <TextBlock x:Name="SettingsAutoStartSub" Text="Automatically start Traygent when signing in" FontSize="11"
+                                    <Grid ColumnSpacing="10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+                                            <TextBlock x:Name="SettingsAutoStartTitle" Text="Launch at Startup" FontSize="12.5" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                            <TextBlock x:Name="SettingsAutoStartSub" Text="Automatically start Traygent when signing in" FontSize="11" TextWrapping="Wrap"
                                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                         </StackPanel>
-                                        <ToggleSwitch x:Name="SettingsAutoStartSwitch" HorizontalAlignment="Right"
+                                        <ToggleSwitch x:Name="SettingsAutoStartSwitch" Grid.Column="1" VerticalAlignment="Center"
                                                       MinWidth="0" OnContent="" OffContent=""
                                                       Toggled="SettingsAutoStartSwitch_Toggled" />
                                     </Grid>
                                     <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
-                                    <Grid>
-                                        <StackPanel Spacing="2" VerticalAlignment="Center">
-                                            <TextBlock x:Name="SettingsHideTrayTitle" Text="Hide system tray icon" FontSize="12.5" FontWeight="SemiBold" />
-                                            <TextBlock x:Name="SettingsHideTraySub" Text="Keep only the taskbar capsule" FontSize="11"
-                                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" MaxWidth="270" HorizontalAlignment="Left" />
+                                    <Grid ColumnSpacing="10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+                                            <TextBlock x:Name="SettingsHideTrayTitle" Text="Hide system tray icon" FontSize="12.5" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                            <TextBlock x:Name="SettingsHideTraySub" Text="Keep only the taskbar capsule" FontSize="11" TextWrapping="Wrap"
+                                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                         </StackPanel>
-                                        <ToggleSwitch x:Name="SettingsHideTraySwitch" HorizontalAlignment="Right"
+                                        <ToggleSwitch x:Name="SettingsHideTraySwitch" Grid.Column="1" VerticalAlignment="Center"
                                                       MinWidth="0" OnContent="" OffContent=""
                                                       Toggled="SettingsHideTraySwitch_Toggled" />
                                     </Grid>
                                     <StackPanel x:Name="SettingsAgStrictSection" Spacing="10">
                                         <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
-                                        <Grid>
-                                            <StackPanel Spacing="2" VerticalAlignment="Center">
-                                                <TextBlock x:Name="SettingsAgStrictTitle" Text="Antigravity strict interception" FontSize="12.5" FontWeight="SemiBold" />
-                                                <TextBlock x:Name="SettingsAgStrictSub" Text="Also route MCP and file edits to flyout" FontSize="11"
-                                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" MaxWidth="270" HorizontalAlignment="Left" />
+                                        <Grid ColumnSpacing="10">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+                                                <TextBlock x:Name="SettingsAgStrictTitle" Text="Antigravity strict interception" FontSize="12.5" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                                <TextBlock x:Name="SettingsAgStrictSub" Text="Also route MCP and file edits to flyout" FontSize="11" TextWrapping="Wrap"
+                                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                             </StackPanel>
-                                            <ToggleSwitch x:Name="SettingsAgStrictSwitch" HorizontalAlignment="Right"
+                                            <ToggleSwitch x:Name="SettingsAgStrictSwitch" Grid.Column="1" VerticalAlignment="Center"
                                                           MinWidth="0" OnContent="" OffContent=""
                                                           Toggled="SettingsAgStrictSwitch_Toggled" />
                                         </Grid>
                                     </StackPanel>
                                     <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
-                                    <Grid>
-                                        <StackPanel Spacing="2" VerticalAlignment="Center">
-                                            <TextBlock x:Name="SettingsSkipAckTitle" Text="Skip high-risk confirmation checkbox" FontSize="12.5" FontWeight="SemiBold" />
-                                            <TextBlock x:Name="SettingsSkipAckSub" Text="Approve high-risk reviews without ticking the checkbox" FontSize="11"
-                                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" MaxWidth="270" HorizontalAlignment="Left" />
+                                    <Grid ColumnSpacing="10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+                                            <TextBlock x:Name="SettingsSkipAckTitle" Text="Skip high-risk confirmation checkbox" FontSize="12.5" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                            <TextBlock x:Name="SettingsSkipAckSub" Text="Approve high-risk reviews without ticking the checkbox" FontSize="11" TextWrapping="Wrap"
+                                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                         </StackPanel>
-                                        <ToggleSwitch x:Name="SettingsSkipAckSwitch" HorizontalAlignment="Right"
+                                        <ToggleSwitch x:Name="SettingsSkipAckSwitch" Grid.Column="1" VerticalAlignment="Center"
                                                       MinWidth="0" OnContent="" OffContent=""
                                                       Toggled="SettingsSkipAckSwitch_Toggled" />
                                     </Grid>
                                     <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                                    <StackPanel Spacing="6">
+                                        <Button x:Name="SettingsCheckUpdateBtn" HorizontalAlignment="Stretch" CornerRadius="6" Padding="8,7"
+                                                Click="SettingsCheckUpdate_Click">
+                                            <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                <FontIcon Glyph="&#xE895;" FontSize="11" VerticalAlignment="Center" />
+                                                <TextBlock x:Name="SettingsCheckUpdateLabel" Text="Check App &amp; Component Updates" FontSize="12" TextTrimming="CharacterEllipsis" TextLineBounds="Tight" VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Button>
+                                        <TextBlock x:Name="SettingsUpdateStatusText" Visibility="Collapsed" FontSize="11" TextWrapping="Wrap" TextAlignment="Center"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <Button x:Name="SettingsOpenReleaseBtn" Visibility="Collapsed" HorizontalAlignment="Stretch"
+                                                Style="{StaticResource AccentButtonStyle}" CornerRadius="6" Padding="8,6"
+                                                Click="OpenLatestRelease_Click">
+                                            <TextBlock x:Name="SettingsOpenReleaseLabel" Text="Download Latest Release" FontSize="11.5" TextTrimming="CharacterEllipsis" TextLineBounds="Tight" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                        </Button>
+                                    </StackPanel>
                                     <Button HorizontalAlignment="Stretch" CornerRadius="6" Padding="8,7"
                                             Click="OpenRuntimeDir_Click">
                                         <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center" VerticalAlignment="Center">
@@ -598,6 +642,7 @@
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <TextBlock x:Name="AlertHeaderLabel" Grid.Column="0" Text="Alerts &amp; Sounds" FontSize="16" FontWeight="SemiBold"
+                               TextTrimming="CharacterEllipsis"
                                TextLineBounds="Tight" VerticalAlignment="Center" />
                     <Button Grid.Column="1" Style="{StaticResource SubtleIconButtonStyle}" Padding="8,6" Click="BackToSettings_Click">
                         <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
@@ -623,11 +668,11 @@
                     </Grid.ColumnDefinitions>
                     <Button Grid.Column="0" HorizontalAlignment="Stretch" CornerRadius="6" Padding="8,7"
                             Click="AlertAllOn_Click">
-                        <TextBlock x:Name="AlertAllOnLabel" Text="Enable All" FontSize="12" TextLineBounds="Tight" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        <TextBlock x:Name="AlertAllOnLabel" Text="Enable All" FontSize="12" TextTrimming="CharacterEllipsis" TextLineBounds="Tight" HorizontalAlignment="Center" VerticalAlignment="Center" />
                     </Button>
                     <Button Grid.Column="1" HorizontalAlignment="Stretch" CornerRadius="6" Padding="8,7"
                             Click="AlertActionOnly_Click">
-                        <TextBlock x:Name="AlertActionOnlyLabel" Text="Action Sound Only" FontSize="12" TextLineBounds="Tight" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        <TextBlock x:Name="AlertActionOnlyLabel" Text="Action Sound Only" FontSize="12" TextTrimming="CharacterEllipsis" TextLineBounds="Tight" HorizontalAlignment="Center" VerticalAlignment="Center" />
                     </Button>
                 </Grid>
             </Grid>
@@ -646,6 +691,7 @@
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <TextBlock x:Name="CompHeaderLabel" Grid.Column="0" Text="Components" FontSize="16" FontWeight="SemiBold"
+                               TextTrimming="CharacterEllipsis"
                                TextLineBounds="Tight" VerticalAlignment="Center" />
                     <Button Grid.Column="1" Style="{StaticResource SubtleIconButtonStyle}" Padding="8,6" Click="BackFromComponents_Click">
                         <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
@@ -678,14 +724,14 @@
                                 Click="CheckComponentUpdates_Click">
                             <StackPanel Orientation="Horizontal" Spacing="5" HorizontalAlignment="Center" VerticalAlignment="Center">
                                 <FontIcon Glyph="&#xE72C;" FontSize="11" VerticalAlignment="Center" />
-                                <TextBlock x:Name="CompCheckUpdatesLabel" Text="Check Updates" FontSize="12" TextLineBounds="Tight" VerticalAlignment="Center" />
+                                <TextBlock x:Name="CompCheckUpdatesLabel" Text="Check Updates" FontSize="12" TextTrimming="CharacterEllipsis" TextLineBounds="Tight" VerticalAlignment="Center" />
                             </StackPanel>
                         </Button>
                         <Button x:Name="CompImportBtn" Grid.Column="1" HorizontalAlignment="Stretch" CornerRadius="6" Padding="8,6"
                                 Click="ImportComponentPackage_Click">
                             <StackPanel Orientation="Horizontal" Spacing="5" HorizontalAlignment="Center" VerticalAlignment="Center">
                                 <FontIcon Glyph="&#xE8E5;" FontSize="11" VerticalAlignment="Center" />
-                                <TextBlock x:Name="CompImportLabel" Text="Import .tgcomp" FontSize="12" TextLineBounds="Tight" VerticalAlignment="Center" />
+                                <TextBlock x:Name="CompImportLabel" Text="Import .tgcomp" FontSize="12" TextTrimming="CharacterEllipsis" TextLineBounds="Tight" VerticalAlignment="Center" />
                             </StackPanel>
                         </Button>
                     </Grid>
@@ -712,6 +758,7 @@
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <TextBlock x:Name="NoticeHeaderLabel" Grid.Column="0" Text="Welcome to Traygent" FontSize="16" FontWeight="SemiBold"
+                               TextTrimming="CharacterEllipsis"
                                TextLineBounds="Tight" VerticalAlignment="Center" />
                     <Button x:Name="NoticeBackBtn" Grid.Column="1" Visibility="Collapsed" Style="{StaticResource SubtleIconButtonStyle}"
                             Padding="8,6" Click="NoticeBack_Click">
