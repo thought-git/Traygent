@@ -355,9 +355,10 @@ public sealed partial class QuickFlyoutWindow : Window
         }
         else
         {
-            // Win-key Start Menu open under auto-hide taskbar: let Start Menu + taskbar retract cleanly
-            // without binding GW_OWNER or post-open retry windows.
+            // Win-key Start Menu open under auto-hide taskbar: dismiss Start Menu cleanly via desktop shell,
+            // then show & activate flyout without binding GW_OWNER so Start Menu + taskbar retract.
             _ = Win32Shell.SetTaskbarOwner(_hwnd, attach: false);
+            Win32Shell.DismissStartMenu();
             _appWindow.Show(true);
             _ = Win32Shell.TryForceForeground(_hwnd);
         }

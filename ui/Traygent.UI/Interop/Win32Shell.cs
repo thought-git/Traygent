@@ -259,8 +259,11 @@ public static class Win32Shell
     [DllImport("kernel32.dll")]
     private static extern uint GetCurrentThreadId();
 
-    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")]
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW", SetLastError = true)]
     private static extern nint SetWindowLongPtrW(nint hWnd, int nIndex, nint dwNewLong);
+
+    [DllImport("user32.dll")]
+    private static extern nint GetShellWindow();
 
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
     private static extern nint GetWindowLongPtrW(nint hWnd, int nIndex);
@@ -448,9 +451,17 @@ public static class Win32Shell
         if (hwnd == 0) return false;
         var owner = attach ? FindWindowW("Shell_TrayWnd", null) : 0;
         _ = SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, owner);
-        return attach
-            ? (owner != 0 && GetWindow(hwnd, GW_OWNER) == owner)
-            : GetWindow(hwnd, GW_OWNER) == 0;
+        var actualOw = GetWindow(hwnd, GW_OWNER);
+        return attach ? (owner != 0 && actualOw == owner) : actualOw == 0;
+    }
+
+    public static void DismissStartMenu()
+    {
+        var shell = GetShellWindow();
+        if (shell != 0)
+        {
+            _ = SetForegroundWindow(shell);
+        }
     }
 
     public static bool IsOwnedByTaskbar(nint hwnd)
