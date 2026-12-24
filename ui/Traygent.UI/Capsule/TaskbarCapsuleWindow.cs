@@ -298,8 +298,75 @@ public sealed class TaskbarCapsuleWindow : IDisposable
             }
             return 0;
         }
-        _ = GdipCreateBitmapFromFile(path, out var img);
-        return img;
+        return LoadBitmapFromFileWithoutLock(path);
+    }
+
+    private static nint LoadBitmapFromFileWithoutLock(string path)
+    {
+        // Never use GdipCreateBitmapFromFile: GDI+ keeps an OS file handle open without
+        // FILE_SHARE_DELETE for the entire lifetime of the GpBitmap, which blocks external
+        // host updaters (e.g. DeepSeek Harness MoveFileExW) with ERROR_ACCESS_DENIED (5).
+        byte[] bytes;
+        try
+        {
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            if (fs.Length <= 0 || fs.Length > 16 * 1024 * 1024) return 0;
+            bytes = new byte[fs.Length];
+            var totalRead = 0;
+            while (totalRead < bytes.Length)
+            {
+                var n = fs.Read(bytes, totalRead, bytes.Length - totalRead);
+                if (n <= 0) break;
+                totalRead += n;
+            }
+            if (totalRead <= 0) return 0;
+            if (totalRead != bytes.Length) Array.Resize(ref bytes, totalRead);
+        }
+        catch
+        {
+            return 0;
+        }
+
+        var stream = SHCreateMemStream(bytes, (uint)bytes.Length);
+        if (stream == 0) return 0;
+
+        nint decoded = 0;
+        nint memBmp = 0;
+        nint g = 0;
+        try
+        {
+            if (GdipCreateBitmapFromStream(stream, out decoded) != 0 || decoded == 0)
+            {
+                return 0;
+            }
+            if (GdipGetImageWidth(decoded, out var w) != 0 || GdipGetImageHeight(decoded, out var h) != 0 || w == 0 || h == 0)
+            {
+                return 0;
+            }
+            const int PixelFormat32bppARGB = 0x0026200A;
+            if (GdipCreateBitmapFromScan0((int)w, (int)h, 0, PixelFormat32bppARGB, 0, out memBmp) != 0 || memBmp == 0)
+            {
+                return 0;
+            }
+            if (GdipGetImageGraphicsContext(memBmp, out g) != 0 || g == 0)
+            {
+                _ = GdipDisposeImage(memBmp);
+                memBmp = 0;
+                return 0;
+            }
+            _ = GdipGraphicsClear(g, 0x00000000);
+            _ = GdipDrawImageRect(g, decoded, 0f, 0f, w, h);
+            var result = memBmp;
+            memBmp = 0;
+            return result;
+        }
+        finally
+        {
+            if (g != 0) _ = GdipDeleteGraphics(g);
+            if (memBmp != 0) _ = GdipDisposeImage(memBmp);
+            if (decoded != 0) _ = GdipDisposeImage(decoded);
+            _ = Marshal.Release(stream);
+        }
     }
 
     private nint TryLoadHostAppIconDynamic(InstalledAgentComponent comp)
@@ -2677,8 +2744,23 @@ public sealed class TaskbarCapsuleWindow : IDisposable
     [DllImport("gdiplus.dll")]
     private static extern int GdipDrawPath(nint graphics, nint pen, nint path);
 
-    [DllImport("gdiplus.dll", CharSet = CharSet.Unicode)]
-    private static extern int GdipCreateBitmapFromFile(string filename, out nint bitmap);
+    [DllImport("shlwapi.dll")]
+    private static extern nint SHCreateMemStream(byte[] pInit, uint cbInit);
+
+    [DllImport("gdiplus.dll")]
+    private static extern int GdipCreateBitmapFromStream(nint stream, out nint bitmap);
+
+    [DllImport("gdiplus.dll")]
+    private static extern int GdipGetImageWidth(nint image, out uint width);
+
+    [DllImport("gdiplus.dll")]
+    private static extern int GdipGetImageHeight(nint image, out uint height);
+
+    [DllImport("gdiplus.dll")]
+    private static extern int GdipCreateBitmapFromScan0(int width, int height, int stride, int format, nint scan0, out nint bitmap);
+
+    [DllImport("gdiplus.dll")]
+    private static extern int GdipGetImageGraphicsContext(nint image, out nint graphics);
 
     [DllImport("gdiplus.dll")]
     private static extern int GdipCreateBitmapFromHICON(nint hicon, out nint bitmap);
