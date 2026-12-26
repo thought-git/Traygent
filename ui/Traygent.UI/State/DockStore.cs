@@ -134,7 +134,7 @@ public sealed class DockStore
     private readonly HashSet<string> _autoApproveSessions = new(StringComparer.OrdinalIgnoreCase);
 
     public IReadOnlyList<(string Key, string Name)> AgentOrder => _agentOrder;
-    public IReadOnlyList<ApprovalViewDto> Approvals => SortApprovals(_approvals.Values);
+    public IReadOnlyList<ApprovalViewDto> Approvals => SortApprovals(_approvals.Values.Where(a => !ShouldAutoApproveIncoming(a)));
     public IReadOnlyList<SessionViewDto> Sessions => _sessions.Values.OrderByDescending(s => s.UpdatedTickMs).ToList();
     public int QueuedCount => _queuedWhileFrozen.Count;
     public int TotalWaitingSessions => _sessions.Values.Count(s => s.State == "waiting" && s.PendingCount == 0);

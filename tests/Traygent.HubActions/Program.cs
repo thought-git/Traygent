@@ -134,6 +134,8 @@ Console.WriteLine("PASS manual default, opt-in auto decision, questions excluded
     });
     if (store.TotalPendingCount != beforePending)
         throw new Exception("In-flight auto-approved request must not increment TotalPendingCount");
+    if (store.Approvals.Any(a => a.RequestId == "auto-req-1"))
+        throw new Exception("In-flight auto-approved request must not appear in flyout Approvals");
     if (store.GetCapsuleSummaries().Any(x => x.AgentKey == "auto_agent" && x.State == AgentVisualState.Pending))
         throw new Exception("In-flight auto-approved request must not flash capsule orange");
 }

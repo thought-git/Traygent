@@ -1660,7 +1660,12 @@ public sealed partial class QuickFlyoutWindow : Window
 
     private UIElement BuildSessionCard(SessionViewDto s)
     {
-        var isWaiting = s.State == "waiting";
+        var hasManualApproval = _store.Approvals.Any(a =>
+            string.Equals(a.Agent, s.Agent, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(a.SessionId, s.SessionId, StringComparison.OrdinalIgnoreCase));
+        var isAutoApprovingWaiting = s.State == "waiting" && s.PendingCount > 0
+            && _store.IsSessionAutoApproveEnabled(s.Agent, s.SessionId) && !hasManualApproval;
+        var isWaiting = s.State == "waiting" && !isAutoApprovingWaiting;
         var isErr = s.State == "error" || s.UnreadErrors > 0;
         var isDone = !isWaiting && (s.UnreadCompleted > 0 || s.State == "idle");
         var statusColor = isWaiting
