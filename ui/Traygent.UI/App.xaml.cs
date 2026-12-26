@@ -153,6 +153,9 @@ public partial class App : Application
         else
         {
             _pipeClient.Start();
+            // Pre-warm the hidden flyout on low-priority STA idle right after the capsule & pipe are up
+            // so the very first capsule click opens the flyout instantaneously without cold XAML init lag.
+            dispatcher.TryEnqueue(DispatcherQueuePriority.Low, () => _ = GetFlyout());
         }
     }
 
