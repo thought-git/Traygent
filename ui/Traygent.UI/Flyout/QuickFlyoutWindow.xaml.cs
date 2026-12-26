@@ -49,7 +49,7 @@ public sealed partial class QuickFlyoutWindow : Window
     private readonly SubclassWndProc _subclassWndProc;
     private readonly nint _origWndProc;
     private readonly Dictionary<string, QuestionDraft> _questionDrafts = new();
-    private readonly HashSet<string> _submittingRequestIds = new(StringComparer.Ordinal);
+    private readonly HubActions _actions;
 
     private nint _capsuleHwnd;
     private nint _prevForegroundHwnd;
@@ -76,11 +76,16 @@ public sealed partial class QuickFlyoutWindow : Window
     private string? _armedAutoApproveSessionKey;
     private int _autoApproveArmVersion;
 
-    public QuickFlyoutWindow(DockStore store, HubPipeClient pipe)
+    public QuickFlyoutWindow(DockStore store, HubPipeClient pipe, HubActions actions)
     {
         InitializeComponent();
+        // Establish a valid range before subscribing. Initial coercion must not save preferences.
+        AppearanceZoomSlider.Value = 100;
+        AppearanceZoomSlider.Minimum = 100;
+        AppearanceZoomSlider.ValueChanged += AppearanceZoomSlider_ValueChanged;
         _store = store;
         _pipe = pipe;
+        _actions = actions;
         _mouseHookProc = OnLowLevelMouse;
         _keyboardHookProc = OnLowLevelKeyboard;
         _subclassWndProc = FlyoutWndProc;
@@ -113,11 +118,9 @@ public sealed partial class QuickFlyoutWindow : Window
             Win32Shell.SetTaskbarOwner(_hwnd, attach: false);
         };
         _store.StateChanged += RefreshUi;
-        _store.AutoMarkReadRequested += () => _ = MarkResultsReadOnHubAsync();
-        _store.AgentAutoMarkReadRequested += agent => _ = MarkAgentResultsReadOnHubAsync(agent);
-        _store.AutoApproveRequested += ap => _ = AutoApproveApprovalAsync(ap);
-        ApplyThemeAndFont();
-        ApplyLocalization(force: true);
+        ComponentRegistry.Changed += _quickLaunchIconCache.Clear;
+        Closed += (_, _) => ComponentRegistry.Changed -= _quickLaunchIconCache.Clear;
+        // RefreshUi applies theme and localization before the first visible frame.
     }
 
     public void ApplyLocalization(bool force = false)
@@ -500,16 +503,21 @@ public sealed partial class QuickFlyoutWindow : Window
         var top = Math.Max(marginPx, effectiveAnchorY - heightPx - gapPx);
 
         _appWindow.MoveAndResize(new RectInt32(left, top, widthPx, heightPx));
-        _store.FlyoutVisible = true;
-        _store.ClearFlashesOnView();
-        if (_store.NeedsFirstRunNotice)
+        _preparingView = true;
+        try
         {
-            ShowNoticeSubView(fromSettings: false);
+            _store.FlyoutVisible = true;
+            _store.ClearFlashesOnView();
+            if (_store.NeedsFirstRunNotice)
+            {
+                ShowNoticeSubView(fromSettings: false);
+            }
+            else
+            {
+                ShowMainSubView();
+            }
         }
-        else
-        {
-            ShowMainSubView();
-        }
+        finally { _preparingView = false; }
         RefreshUi();
 
         if (_bindTaskbarOwnerForCurrentOpen)
@@ -540,7 +548,7 @@ public sealed partial class QuickFlyoutWindow : Window
         if (_store.HasUnreadResults())
         {
             _store.MarkLocalResultsRead();
-            _ = MarkResultsReadOnHubAsync();
+            _ = _actions.MarkResultsReadOnHubAsync();
         }
     }
 
@@ -551,22 +559,6 @@ public sealed partial class QuickFlyoutWindow : Window
             ShowNearAnchor(anchorX, anchorY, anchorW, anchorH, scale);
         }
         ShowSettingsSubView();
-    }
-
-    private async Task MarkResultsReadOnHubAsync()
-    {
-        if (!string.IsNullOrEmpty(_store.HubEpoch) && _store.HubEpoch != "demo-epoch")
-        {
-            await _pipe.MarkReadAsync(_store.HubEpoch);
-        }
-    }
-
-    private async Task MarkAgentResultsReadOnHubAsync(string agentKey)
-    {
-        if (!string.IsNullOrEmpty(_store.HubEpoch) && _store.HubEpoch != "demo-epoch")
-        {
-            await _pipe.MarkReadAsync(_store.HubEpoch, agent: agentKey);
-        }
     }
 
     public void HideFlyout(bool restorePreviousForeground = false)
@@ -716,12 +708,14 @@ public sealed partial class QuickFlyoutWindow : Window
         }
     }
 
+    private bool _preparingView;
+
     public void RefreshUi()
     {
+        // Zero XAML tree churn while the flyout window is hidden; ShowNearAnchor always refreshes on open.
+        if (_preparingView || !_store.FlyoutVisible) return;
         ApplyThemeAndFont();
         ApplyLocalization();
-        // Zero XAML tree churn while the flyout window is hidden; ShowNearAnchor always refreshes on open.
-        if (!_store.FlyoutVisible) return;
         DndToggle.IsChecked = _store.DoNotDisturb;
         PrivacyToggle.IsChecked = _store.PrivacyMode;
         SoundEnableCheck.IsChecked = _store.SoundEnabled;
@@ -1762,6 +1756,8 @@ public sealed partial class QuickFlyoutWindow : Window
             cardBody.Children.Add(quotaRow);
         }
         cardBody.Children.Add(BuildSessionAutoApproveRow(s.Agent, s.SessionId));
+        if (s.State is "running" or "waiting" && s.PendingCount == 0)
+            cardBody.Children.Add(StopButton(s));
 
         return WrapFluentCard(cardBody, (isErr || isWaiting) ? statusColor : null);
     }
@@ -2017,7 +2013,7 @@ public sealed partial class QuickFlyoutWindow : Window
                 var immediate = _store.SetSessionAutoApprove(agent, sessionId, true);
                 foreach (var ap in immediate)
                 {
-                    _ = AutoApproveApprovalAsync(ap);
+                    _ = _actions.AutoApproveApprovalAsync(ap);
                 }
                 ShowToast(Loc.T("toast.auto_approve_enabled"));
             };
@@ -2109,12 +2105,12 @@ public sealed partial class QuickFlyoutWindow : Window
         }
         if (challenge is null)
         {
-            LogDecideError("review_begin", live, err);
-            if (IsTerminalError(err?.Code))
+            HubActions.LogDecideError("review_begin", live, err);
+            if (HubActions.IsTerminalError(err?.Code))
             {
                 _store.RemoveStaleApproval(live.RequestId);
             }
-            ShowToast(Loc.F("toast.review_failed", FormatErrorTag(err)));
+            ShowToast(Loc.F("toast.review_failed", HubActions.FormatErrorTag(err)));
             return;
         }
         _reviewTarget = live;
@@ -2172,7 +2168,7 @@ public sealed partial class QuickFlyoutWindow : Window
         string? customReason = null)
     {
         var live = _store.TryGetApproval(ap.RequestId) ?? ap;
-        if (!_submittingRequestIds.Add(live.RequestId))
+        if (!_actions.TryBegin(live.RequestId))
         {
             return;
         }
@@ -2270,43 +2266,19 @@ public sealed partial class QuickFlyoutWindow : Window
             }
             else
             {
-                LogDecideError($"decide:{action}", live, err);
-                if (IsTerminalError(err?.Code))
+                HubActions.LogDecideError($"decide:{action}", live, err);
+                if (HubActions.IsTerminalError(err?.Code))
                 {
                     _store.RemoveStaleApproval(live.RequestId);
                     ShowMainSubView();
                 }
-                ShowToast(Loc.F("toast.submit_failed", FormatErrorTag(err)));
+                ShowToast(Loc.F("toast.submit_failed", HubActions.FormatErrorTag(err)));
             }
         }
         finally
         {
-            _submittingRequestIds.Remove(live.RequestId);
+            _actions.End(live.RequestId);
         }
-    }
-
-    private static bool IsTerminalError(string? code)
-        => string.Equals(code, "request_expired", StringComparison.OrdinalIgnoreCase)
-           || string.Equals(code, "already_resolved", StringComparison.OrdinalIgnoreCase)
-           || string.Equals(code, "request_not_found", StringComparison.OrdinalIgnoreCase);
-
-    private static string FormatErrorTag(ErrorDto? err)
-    {
-        if (err is null || string.IsNullOrWhiteSpace(err.Code)) return "ERROR";
-        return string.IsNullOrWhiteSpace(err.DetailCode) ? err.Code : $"{err.Code} ({err.DetailCode})";
-    }
-
-    private static void LogDecideError(string op, ApprovalViewDto ap, ErrorDto? err)
-    {
-        try
-        {
-            var dir = ComponentRegistry.ResolveDataRoot();
-            Directory.CreateDirectory(dir);
-            File.AppendAllText(
-                Path.Combine(dir, "ui-error.log"),
-                $"[{DateTime.Now:O}] {op} agent={ap.Agent} req={ap.RequestId} rev={ap.Revision} err={FormatErrorTag(err)}\n");
-        }
-        catch { }
     }
 
     private async void ConfirmHighRisk_Click(object sender, RoutedEventArgs e)
@@ -2540,7 +2512,7 @@ public sealed partial class QuickFlyoutWindow : Window
         if (_store.FlyoutVisible && _store.HasUnreadResults())
         {
             _store.MarkLocalResultsRead();
-            _ = MarkResultsReadOnHubAsync();
+            _ = _actions.MarkResultsReadOnHubAsync();
         }
     }
 
@@ -3035,90 +3007,6 @@ public sealed partial class QuickFlyoutWindow : Window
     {
         if (_syncingSettings) return;
         _store.SetSkipHighRiskAck(SettingsSkipAckSwitch.IsOn);
-    }
-
-    private async Task AutoApproveApprovalAsync(ApprovalViewDto ap)
-    {
-        if (string.IsNullOrEmpty(_store.HubEpoch) || _store.HubEpoch == "demo-epoch") return;
-        if (!_submittingRequestIds.Add(ap.RequestId)) return;
-        try
-        {
-            var live = _store.TryGetApproval(ap.RequestId) ?? ap;
-            ApprovalResolvedDto? resolved = null;
-            ErrorDto? err = null;
-
-            if (live.Risk.RequiresReview)
-            {
-                var (challenge, chErr) = await _pipe.BeginReviewAsync(_store.HubEpoch, live.RequestId, live.Revision);
-                if (challenge is not null)
-                {
-                    (resolved, err) = await _pipe.DecideAsync(
-                        _store.HubEpoch,
-                        live.RequestId,
-                        challenge.Revision,
-                        live.PolicyRevision,
-                        "approve_once",
-                        challenge.ReviewNonce,
-                        challenge.RiskCodes,
-                        null);
-                }
-                else
-                {
-                    err = chErr;
-                }
-            }
-            else
-            {
-                (resolved, err) = await _pipe.DecideAsync(
-                    _store.HubEpoch,
-                    live.RequestId,
-                    live.Revision,
-                    live.PolicyRevision,
-                    "approve_once",
-                    null,
-                    null,
-                    null);
-
-                if (resolved is null && err is not null && string.Equals(err.Code, "review_required", StringComparison.OrdinalIgnoreCase))
-                {
-                    var latest = _store.TryGetApproval(live.RequestId) ?? live;
-                    var (challenge, chErr) = await _pipe.BeginReviewAsync(_store.HubEpoch, latest.RequestId, latest.Revision);
-                    if (challenge is not null)
-                    {
-                        (resolved, err) = await _pipe.DecideAsync(
-                            _store.HubEpoch,
-                            latest.RequestId,
-                            challenge.Revision,
-                            latest.PolicyRevision,
-                            "approve_once",
-                            challenge.ReviewNonce,
-                            challenge.RiskCodes,
-                            null);
-                    }
-                    else if (chErr is not null)
-                    {
-                        err = chErr;
-                    }
-                }
-            }
-
-            if (resolved is not null)
-            {
-                _store.ApplyApprovalResolved(resolved);
-            }
-            else if (err is not null)
-            {
-                LogDecideError("auto_approve_session", live, err);
-                if (IsTerminalError(err.Code))
-                {
-                    _store.RemoveStaleApproval(live.RequestId);
-                }
-            }
-        }
-        finally
-        {
-            _submittingRequestIds.Remove(ap.RequestId);
-        }
     }
 
     private void SettingsDemo_Click(object sender, RoutedEventArgs e)

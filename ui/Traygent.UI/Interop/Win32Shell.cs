@@ -2283,6 +2283,14 @@ public static class Win32Shell
             }
         }
 
+        // Do not enumerate registry/PATH/processes if a higher-priority asset already works.
+        foreach (var path in candidates)
+        {
+            var bytes = TryReadFileBytesNoLock(path);
+            if (bytes is not null) return bytes;
+        }
+        candidates.Clear();
+
         // 4. Auto-discovered host executable directory (Uninstall registry / PATH shim / exe_hints)
         var discoveredExe = TryDiscoverAgentExecutable(comp);
         if (!string.IsNullOrWhiteSpace(discoveredExe))

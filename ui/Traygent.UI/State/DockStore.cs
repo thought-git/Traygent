@@ -138,7 +138,9 @@ public sealed class DockStore
     public IReadOnlyList<SessionViewDto> Sessions => _sessions.Values.OrderByDescending(s => s.UpdatedTickMs).ToList();
     public int QueuedCount => _queuedWhileFrozen.Count;
     public int TotalWaitingSessions => _sessions.Values.Count(s => s.State == "waiting" && s.PendingCount == 0);
-    public int TotalPendingCount => _approvals.Count + _queuedWhileFrozen.Count + TotalWaitingSessions;
+    public int TotalPendingCount => _approvals.Values.Count(a => !ShouldAutoApproveIncoming(a))
+                                  + _queuedWhileFrozen.Count(a => !ShouldAutoApproveIncoming(a))
+                                  + TotalWaitingSessions;
 
     public event Action? StateChanged;
     public event Action<string, FlashKind>? AttentionTriggered;
@@ -749,6 +751,44 @@ public sealed class DockStore
         StateChanged?.Invoke();
     }
 
+    // Keep a dismissed status out of reconnect snapshots until new host activity arrives.
+    private readonly Dictionary<string, (string Epoch, ulong Tick, string? Turn)> _dismissed = new();
+
+    public bool IsCurrentTask(SessionViewDto target, string epoch)
+    {
+        var key = $"{target.Agent}:{target.SessionId}";
+        return HubEpoch == epoch && _sessions.TryGetValue(key, out var current)
+            && current.State is "running" or "waiting" && current.PendingCount == 0
+            && current.TurnId == target.TurnId && current.UpdatedTickMs == target.UpdatedTickMs
+            && !_approvals.Values.Concat(_queuedWhileFrozen).Any(a =>
+                a.Agent == target.Agent && a.SessionId == target.SessionId);
+    }
+
+    public bool DismissTask(SessionViewDto target, string epoch)
+    {
+        if (!IsCurrentTask(target, epoch)) return false;
+        var key = $"{target.Agent}:{target.SessionId}";
+        _dismissed[key] = (epoch, target.UpdatedTickMs, target.TurnId);
+        _sessions.Remove(key);
+        _autoApproveSessions.Remove(BuildSessionAutoApproveKey(target.Agent, target.SessionId));
+        if (!_sessions.Values.Any(s => s.Agent == target.Agent && (s.State == "waiting" ||
+                s.UnreadCompleted > 0 || s.UnreadErrors > 0)) &&
+            !_approvals.Values.Concat(_queuedWhileFrozen).Any(a => a.Agent == target.Agent))
+            _flashes.Remove(target.Agent);
+        StateChanged?.Invoke();
+        return true;
+    }
+
+    private bool IsDismissed(string key, SessionViewDto session)
+    {
+        if (!_dismissed.TryGetValue(key, out var hidden)) return false;
+        if (hidden.Epoch == HubEpoch && hidden.Tick == session.UpdatedTickMs &&
+            hidden.Turn == session.TurnId && session.State is "running" or "waiting" &&
+            session.PendingCount == 0) return true;
+        _dismissed.Remove(key);
+        return false;
+    }
+ 
     public void ApplySnapshot(UiSnapshotDto snap)
     {
         HubEpoch = snap.HubEpoch;
@@ -768,6 +808,7 @@ public sealed class DockStore
         foreach (var s in snap.Sessions)
         {
             var key = $"{s.Agent}:{s.SessionId}";
+            if (IsDismissed(key, s)) continue;
             if (prevSessions.TryGetValue(key, out var prevS)
                 && (s.UnreadCompleted > prevS.UnreadCompleted
                     || (prevS.State is "running" or "waiting" && s.State == "idle")))
@@ -1006,6 +1047,7 @@ public sealed class DockStore
         HubEpoch = evt.HubEpoch;
         EnsureAgentKnown(evt.Session.Agent);
         var key = $"{evt.Session.Agent}:{evt.Session.SessionId}";
+        if (IsDismissed(key, evt.Session)) return;
         _sessions.TryGetValue(key, out var prev);
         _sessions[key] = evt.Session;
 
@@ -1153,8 +1195,8 @@ public sealed class DockStore
         var list = new List<AgentCapsuleSummary>(_agentOrder.Count);
         foreach (var (key, name) in _agentOrder)
         {
-            var pending = _approvals.Values.Count(a => a.Agent == key)
-                        + _queuedWhileFrozen.Count(a => a.Agent == key);
+            var pending = _approvals.Values.Count(a => a.Agent == key && !ShouldAutoApproveIncoming(a))
+                        + _queuedWhileFrozen.Count(a => a.Agent == key && !ShouldAutoApproveIncoming(a));
             var sessions = _sessions.Values.Where(s => s.Agent == key).ToList();
             var waitingInApp = sessions.Count(s => s.State == "waiting" && s.PendingCount == 0);
             var totalPending = pending + waitingInApp;

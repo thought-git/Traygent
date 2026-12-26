@@ -341,5 +341,18 @@
   "dialog.bg_image_title": "选择浮窗背景图片（PNG / JPG / WebP）",
   "dialog.bg_image_filter": "图片文件 (*.png;*.jpg;*.jpeg;*.webp)|*.png;*.jpg;*.jpeg;*.webp|所有文件 (*.*)|*.*",
   "dialog.theme_export_title": "导出 Traygent 外观组件（.tgcomp）",
-  "dialog.theme_export_filter": "Traygent 外观组件 (*.tgcomp)|*.tgcomp"
+  "dialog.theme_export_filter": "Traygent 外观组件 (*.tgcomp)|*.tgcomp",
+  "task.stop": "终止任务",
+  "task.confirm": "仅请求宿主停止所选会话的当前轮次。不会关闭整个应用。",
+  "task.boundary": "仅在本次模型调用返回时请求停止。等待约 6 秒，超时后不会延续至下一轮。",
+  "task.failed": "宿主未确认停止。任务可能仍在运行。",
+  "task.unavailable": "缺少可安全定位的活动轮次，请在宿主中停止。",
+  "task.explain": "仅清理卡片不会停止后台任务。收到新状态时会再次显示。",
+  "task.clear": "仅清理卡片",
+  "task.send": "请求停止",
+  "task.back": "取消",
+  "task.changed": "任务状态已变化，请重新选择。",
+  "task.sending": "正在等待宿主响应…",
+  "task.requested": "已发出停止请求，等待宿主更新状态。",
+  "task.hidden": "已清理卡片，未停止宿主任务。"
 }

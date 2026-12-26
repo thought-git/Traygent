@@ -156,6 +156,9 @@ public sealed class QuotaSnapshotDto
 
 public sealed class SessionViewDto
 {
+    [JsonPropertyName("turn_id")]
+    public string? TurnId { get; set; }
+
     [JsonPropertyName("agent")]
     public string Agent { get; set; } = "codex";
 

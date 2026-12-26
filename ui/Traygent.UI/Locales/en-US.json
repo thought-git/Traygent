@@ -341,5 +341,18 @@
   "dialog.bg_image_title": "Choose Flyout Background Image (PNG / JPG / WebP)",
   "dialog.bg_image_filter": "Image Files (*.png;*.jpg;*.jpeg;*.webp)|*.png;*.jpg;*.jpeg;*.webp|All Files (*.*)|*.*",
   "dialog.theme_export_title": "Export Traygent Theme Pack (.tgcomp)",
-  "dialog.theme_export_filter": "Traygent Theme Pack (*.tgcomp)|*.tgcomp"
+  "dialog.theme_export_filter": "Traygent Theme Pack (*.tgcomp)|*.tgcomp",
+  "task.stop": "Stop task",
+  "task.confirm": "Request an interrupt for this turn only. The app will stay open.",
+  "task.boundary": "Stop at the end of this model call. The request expires in 6 seconds and cannot carry over.",
+  "task.failed": "No stop confirmation. The task may still be running.",
+  "task.unavailable": "No targetable active turn. Stop in the host app.",
+  "task.explain": "Clearing only hides this card. The task continues and new activity restores the card.",
+  "task.clear": "Clear card",
+  "task.send": "Stop turn",
+  "task.back": "Cancel",
+  "task.changed": "This task changed. Select it again.",
+  "task.sending": "Waiting for the host…",
+  "task.requested": "Stop requested. Waiting for the host to update.",
+  "task.hidden": "Card cleared. The host task was not stopped."
 }

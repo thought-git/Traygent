@@ -115,6 +115,7 @@ public sealed class TaskbarCapsuleWindow : IDisposable
     private volatile TaskbarZoneMetrics? _cachedUiaZones;
     private int _zoneProbeInFlight;
     private long _lastZoneProbeTickMs;
+    private volatile int _stableZoneScans;
     private nint _winEventHook;
     private nint _fgEventHook;
     private nint _trayCaptureHook;
@@ -129,7 +130,8 @@ public sealed class TaskbarCapsuleWindow : IDisposable
     private int _surfaceW;
     private int _surfaceH;
 
-    private readonly ManualResetEventSlim _vsyncWake = new(false);
+    private readonly AutoResetEvent _vsyncWake = new(false);
+    private readonly Thread _vsyncThread;
     private volatile bool _disposed;
     private volatile bool _watchAutoHide;
     private nint _watchTrayHwnd;
@@ -239,14 +241,14 @@ public sealed class TaskbarCapsuleWindow : IDisposable
 
         RefreshShellEnvironment();
         SyncPositionFast(forceShow: false);
-        // Dedicated DWM VSync waiter thread (sleeps at 0% CPU when idle; locks 1:1 to hardware VSync during glide).
-        var vsyncThread = new Thread(VsyncGlideLoop)
+        // An auto-reset signal allows the worker to sleep again when overlay monitoring stops.
+        _vsyncThread = new Thread(VsyncGlideLoop)
         {
             IsBackground = true,
             Name = "Traygent-DwmVsyncGlide",
             Priority = ThreadPriority.AboveNormal
         };
-        vsyncThread.Start();
+        _vsyncThread.Start();
         // Run slow 600ms env/recovery timer on _hostMsgHwnd so it survives Explorer restarts even if
         // Windows destroys the attached WS_CHILD capsule along with the old Shell_TrayWnd.
         _ = SetTimer(_hostMsgHwnd != 0 ? _hostMsgHwnd : _hwnd, TIMER_ENV_ID, 600, 0);
@@ -808,6 +810,7 @@ public sealed class TaskbarCapsuleWindow : IDisposable
             if (needsAttach)
             {
                 _cachedUiaZones = null;
+                _stableZoneScans = 0;
                 if (!TryAttachToTaskbar(_cachedEnv.TrayHwnd))
                 {
                     Win32Shell.SetTaskbarOwner(_hwnd, attach: true);
@@ -834,13 +837,15 @@ public sealed class TaskbarCapsuleWindow : IDisposable
         }
     }
 
-    private void ScheduleZoneProbe(bool force)
+    private void ScheduleZoneProbe(bool force, bool periodic = false)
     {
         if (_disposed || _hostMsgHwnd == 0) return;
         var env = _cachedEnv;
         if (!env.Found || env.TrayHwnd == 0 || env.Width <= 0) return;
         var now = Environment.TickCount64;
-        if (!force && now - _lastZoneProbeTickMs < 1500) return;
+        // Back off only periodic probes. Foreground changes and reappearance retain their fast path.
+        var interval = periodic && _stableZoneScans >= 2 ? 4800 : 1500;
+        if (!force && now - _lastZoneProbeTickMs < interval) return;
         if (Interlocked.CompareExchange(ref _zoneProbeInFlight, 1, 0) != 0) return;
         _lastZoneProbeTickMs = now;
 
@@ -855,7 +860,7 @@ public sealed class TaskbarCapsuleWindow : IDisposable
             try
             {
                 var scanned = Win32Shell.QueryTaskbarZonesViaUia3(trayHwnd, trayLeft, trayRight, scale);
-                if (scanned is not null && !_disposed)
+                if (scanned is not null && !_disposed && trayHwnd == Volatile.Read(ref _watchTrayHwnd))
                 {
                     var prev = _cachedUiaZones;
                     var changed = prev is null
@@ -865,6 +870,7 @@ public sealed class TaskbarCapsuleWindow : IDisposable
                         || Math.Abs(prev.IconsLeft - scanned.IconsLeft) > 3
                         || Math.Abs(prev.IconsRight - scanned.IconsRight) > 3
                         || Math.Abs(prev.TrayNotifyLeft - scanned.TrayNotifyLeft) > 3;
+                    _stableZoneScans = changed ? 0 : Math.Min(_stableZoneScans + 1, 2);
                     _cachedUiaZones = scanned;
                     if (changed && msgHwnd != 0)
                     {
@@ -1062,6 +1068,7 @@ public sealed class TaskbarCapsuleWindow : IDisposable
 
     private void StartGlideChase(int durationMs = 550)
     {
+        if (_disposed) return;
         var target = Environment.TickCount64 + durationMs;
         if (target > Interlocked.Read(ref _glideUntilTickMs))
         {
@@ -1091,12 +1098,12 @@ public sealed class TaskbarCapsuleWindow : IDisposable
                         _ = TimeEndPeriod(1);
                         highResActive = false;
                     }
-                    _vsyncWake.Wait();
+                    _vsyncWake.WaitOne();
                     if (_disposed) break;
                     continue;
                 }
 
-                // When cursor approaches bottom edge or taskbar is actively moving, switch to 2ms high-res polling
+                // When cursor approaches bottom edge or taskbar is actively moving, switch to 1ms high-res polling
                 // so capsule captures Shell_TrayWnd motion within the SAME DWM frame (eliminates 1-2 frame lag).
                 var nearBottom = false;
                 if (autoHideWatch && GetCursorPos(out var curPt))
@@ -1146,10 +1153,6 @@ public sealed class TaskbarCapsuleWindow : IDisposable
 
                 if (!stillGliding)
                 {
-                    if (!autoHideWatch)
-                    {
-                        _vsyncWake.Reset();
-                    }
                     continue;
                 }
 
@@ -2152,7 +2155,7 @@ public sealed class TaskbarCapsuleWindow : IDisposable
                     SyncPositionFast(forceShow: false);
                     if (_cachedEnv.IsVisibleOnScreen)
                     {
-                        ScheduleZoneProbe(force: false);
+                        ScheduleZoneProbe(force: false, periodic: true);
                     }
                 }
                 return 0;
@@ -2284,8 +2287,11 @@ public sealed class TaskbarCapsuleWindow : IDisposable
 
     public void Dispose()
     {
+        if (_disposed) return;
         _disposed = true;
         _vsyncWake.Set();
+        // A stalled DWM must not hang shutdown. Leave the handle to the GC if still in use.
+        var stopped = _vsyncThread.Join(250);
         Win32Shell.StopFlashingAgentWindows();
         _store.StateChanged -= OnStoreChanged;
         if (_winEventHook != 0)
@@ -2336,7 +2342,7 @@ public sealed class TaskbarCapsuleWindow : IDisposable
         if (_badgeFontFamily != 0) { _ = GdipDeleteFontFamily(_badgeFontFamily); _badgeFontFamily = 0; }
         DisposeAgentIconBitmaps();
         if (_gdipToken != 0) { GdiplusShutdown(_gdipToken); _gdipToken = 0; }
-        _vsyncWake.Dispose();
+        if (stopped) _vsyncWake.Dispose();
     }
 
     #region GDI+ Drawing Helpers

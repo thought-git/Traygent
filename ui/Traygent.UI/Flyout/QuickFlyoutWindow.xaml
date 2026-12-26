@@ -937,8 +937,8 @@
                                         </Grid.ColumnDefinitions>
                                         <TextBlock x:Name="AppearanceZoomLabel" Text="Zoom" FontSize="11.5" VerticalAlignment="Center"
                                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                        <Slider x:Name="AppearanceZoomSlider" Grid.Column="1" Minimum="100" Maximum="300" StepFrequency="5"
-                                                VerticalAlignment="Center" ValueChanged="AppearanceZoomSlider_ValueChanged" />
+                                        <Slider x:Name="AppearanceZoomSlider" Grid.Column="1" Maximum="300" StepFrequency="5"
+                                                VerticalAlignment="Center" />
                                         <TextBlock x:Name="AppearanceZoomValueText" Grid.Column="2" Text="100%" FontSize="11.5" Width="38"
                                                    TextAlignment="Right" VerticalAlignment="Center"
                                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
