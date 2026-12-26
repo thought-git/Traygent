@@ -12,7 +12,7 @@
 
 > *이 문서와 확장 언어 팩은 AI의 도움을 받아 참고용으로 생성되었습니다. 번역 오류나 어색한 표현을 발견하시면 언제든 Pull Request로 개선해 주세요!*
 
-# Traygent (v1.0.1)
+# Traygent (v1.0.2)
 
 > Windows 11 작업 표시줄 왼쪽 영역에 상주하여 여러 AI 코딩 에이전트(Antigravity, Codex, DeepSeek Harness 등)의 알림, 승인, 질의응답, 창 전환을 빠르게 처리하는 경량 유틸리티입니다 (**Rust** + **WinUI 3** 기반).
 

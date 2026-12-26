@@ -1,6 +1,6 @@
 {
   "name": "dsh-traygent",
-  "version": "0.1.0",
+  "version": "1.0.2",
   "description": "Traygent native Cordis bridge for DeepSeek Harness (approvals, user questions, and live session status)",
   "keywords": [
     "dsh",

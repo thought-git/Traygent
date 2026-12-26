@@ -1,6 +1,9 @@
 use std::path::PathBuf;
 
 use dock_ctl::agents::{probe_all, user_home};
+use dock_ctl::component_debug::{
+    doctor_components, init_component_scaffold, test_component_dir, watch_component_dir,
+};
 use dock_ctl::component_mgr::{
     build_registry_index, install_component, list_installed_components, pack_component,
     parse_component_kind, rollback_component, uninstall_component, validate_package,
@@ -192,9 +195,54 @@ fn run_component_cli(args: &[String]) {
                 }
             }
         }
+        "init" => {
+            let kind = args.get(1).and_then(|s| parse_component_kind(s));
+            let id = args.get(2).cloned();
+            let out = parse_flag(args, "--out");
+            let (Some(kind), Some(id), Some(out)) = (kind, id, out) else {
+                eprintln!("Usage: dock-ctl component init <agent-adapter|locale-pack|theme-pack|extension-pack> <id> --out <dir>");
+                std::process::exit(2);
+            };
+            match init_component_scaffold(kind, &id, std::path::Path::new(&out)) {
+                Ok(res) => println!("{}", serde_json::to_string_pretty(&res).unwrap()),
+                Err(e) => {
+                    eprintln!("{{\"ok\":false,\"error\":{}}}", serde_json::to_string(&e).unwrap());
+                    std::process::exit(1);
+                }
+            }
+        }
+        "test" => {
+            let Some(src) = args.get(1) else {
+                eprintln!("Usage: dock-ctl component test <component_dir> [--event stop|approval|error|start]");
+                std::process::exit(2);
+            };
+            let evt = parse_flag(args, "--event").unwrap_or_else(|| "stop".into());
+            let res = test_component_dir(std::path::Path::new(src), &evt);
+            println!("{}", serde_json::to_string_pretty(&res).unwrap());
+            if !res.ok {
+                std::process::exit(1);
+            }
+        }
+        "watch" => {
+            let Some(src) = args.get(1) else {
+                eprintln!("Usage: dock-ctl component watch <component_dir> [--data-dir <dir>]");
+                std::process::exit(2);
+            };
+            if let Err(e) = watch_component_dir(std::path::Path::new(src), data_dir.as_deref()) {
+                eprintln!("{{\"ok\":false,\"error\":{}}}", serde_json::to_string(&e).unwrap());
+                std::process::exit(1);
+            }
+        }
+        "doctor" => {
+            let report = doctor_components(data_dir.as_deref());
+            println!("{}", serde_json::to_string_pretty(&report).unwrap());
+            if !report.ok {
+                std::process::exit(1);
+            }
+        }
         _ => {
             println!(
-                "Usage:\n  dock-ctl component validate <dir_or_tgcomp>\n  dock-ctl component pack <source_dir> --out <file.tgcomp>\n  dock-ctl component install <tgcomp_or_dir> [--sha256 <hex>] [--data-dir <dir>] [--skip-host-config]\n  dock-ctl component rollback --kind <agent-adapter|locale-pack> --id <id>\n  dock-ctl component uninstall --kind <agent-adapter|locale-pack> --id <id>\n  dock-ctl component list [--data-dir <dir>]\n  dock-ctl component build-registry --dir <dist_dir> [--base-url <url>] --out <registry.json>"
+                "Usage:\n  dock-ctl component init <agent-adapter|locale-pack|theme-pack|extension-pack> <id> --out <dir>\n  dock-ctl component validate <dir_or_tgcomp>\n  dock-ctl component test <component_dir> [--event stop|approval|error|start]\n  dock-ctl component watch <component_dir> [--data-dir <dir>]\n  dock-ctl component doctor [--data-dir <dir>]\n  dock-ctl component pack <source_dir> --out <file.tgcomp>\n  dock-ctl component install <tgcomp_or_dir> [--sha256 <hex>] [--data-dir <dir>] [--skip-host-config]\n  dock-ctl component rollback --kind <kind> --id <id>\n  dock-ctl component uninstall --kind <kind> --id <id>\n  dock-ctl component list [--data-dir <dir>]\n  dock-ctl component build-registry --dir <dist_dir> [--base-url <url>] --out <registry.json>"
             );
         }
     }

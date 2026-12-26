@@ -645,6 +645,184 @@ public static class Win32Shell
     }
 
     /// <summary>
+    /// Opens a native Win32 file picker for manually locating an Agent executable (.exe / .lnk / .cmd).
+    /// </summary>
+    public static string? PickAgentExecutableFile(nint ownerHwnd, string agentDisplayName)
+    {
+        const int maxChars = 1024;
+        var buf = Marshal.AllocHGlobal(maxChars * sizeof(char));
+        try
+        {
+            Marshal.WriteInt16(buf, 0);
+            var ofn = new OPENFILENAMEW
+            {
+                lStructSize = Marshal.SizeOf<OPENFILENAMEW>(),
+                hwndOwner = ownerHwnd,
+                lpstrFilter = Loc.Win32Filter("dialog.agent_exe_filter"),
+                nFilterIndex = 1,
+                lpstrFile = buf,
+                nMaxFile = maxChars,
+                lpstrTitle = Loc.F("dialog.agent_exe_title", agentDisplayName),
+                Flags = 0x00080000 /* OFN_EXPLORER */ | 0x00001000 /* OFN_FILEMUSTEXIST */ | 0x00000800 /* OFN_PATHMUSTEXIST */ | 0x00000008 /* OFN_NOCHANGEDIR */
+            };
+            var ok = RunWithTaskbarOwnedDialog(ownerHwnd, () => GetOpenFileNameW(ref ofn));
+            if (!ok) return null;
+            var path = Marshal.PtrToStringUni(buf);
+            return string.IsNullOrWhiteSpace(path) ? null : path;
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buf);
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct EYEDROPPER_POINT
+    {
+        public int X;
+        public int Y;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool GetCursorPos(out EYEDROPPER_POINT lpPoint);
+
+    [DllImport("user32.dll")]
+    private static extern nint GetDC(nint hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern int ReleaseDC(nint hWnd, nint hDc);
+
+    [DllImport("gdi32.dll")]
+    private static extern uint GetPixel(nint hdc, int x, int y);
+
+    [DllImport("user32.dll")]
+    private static extern short GetAsyncKeyState(int vKey);
+
+    /// <summary>
+    /// Interactive screen pixel eyedropper: waits for the user to left-click anywhere on screen
+    /// (or press Right-Click / Esc to cancel), then samples the exact RGB pixel under the cursor.
+    /// Runs off the UI thread so it never deadlocks the message pump.
+    /// </summary>
+    public static (bool Picked, byte R, byte G, byte B) PickScreenPixelColor()
+    {
+        // Wait briefly for the button click that triggered eyedropper to release.
+        for (var i = 0; i < 40 && (GetAsyncKeyState(0x01 /* VK_LBUTTON */) & 0x8000) != 0; i++)
+        {
+            Thread.Sleep(15);
+        }
+
+        var deadline = Environment.TickCount64 + 30_000;
+        while (Environment.TickCount64 < deadline)
+        {
+            // Esc or Right-Click cancels cleanly.
+            if ((GetAsyncKeyState(0x1B /* VK_ESCAPE */) & 0x8000) != 0
+                || (GetAsyncKeyState(0x02 /* VK_RBUTTON */) & 0x8000) != 0)
+            {
+                return (false, 0, 0, 0);
+            }
+
+            if ((GetAsyncKeyState(0x01 /* VK_LBUTTON */) & 0x8000) != 0)
+            {
+                if (GetCursorPos(out var pt))
+                {
+                    var hdc = GetDC(0);
+                    if (hdc != 0)
+                    {
+                        try
+                        {
+                            var colorRef = GetPixel(hdc, pt.X, pt.Y);
+                            if (colorRef != 0xFFFFFFFF)
+                            {
+                                var r = (byte)(colorRef & 0xFF);
+                                var g = (byte)((colorRef >> 8) & 0xFF);
+                                var b = (byte)((colorRef >> 16) & 0xFF);
+                                return (true, r, g, b);
+                            }
+                        }
+                        finally
+                        {
+                            _ = ReleaseDC(0, hdc);
+                        }
+                    }
+                }
+                return (false, 0, 0, 0);
+            }
+
+            Thread.Sleep(15);
+        }
+        return (false, 0, 0, 0);
+    }
+
+    /// <summary>
+    /// Opens a native Win32 file picker for selecting a background image (.png / .jpg / .webp).
+    /// </summary>
+    public static string? PickBackgroundImageFile(nint ownerHwnd)
+    {
+        const int maxChars = 1024;
+        var buf = Marshal.AllocHGlobal(maxChars * sizeof(char));
+        try
+        {
+            Marshal.WriteInt16(buf, 0);
+            var ofn = new OPENFILENAMEW
+            {
+                lStructSize = Marshal.SizeOf<OPENFILENAMEW>(),
+                hwndOwner = ownerHwnd,
+                lpstrFilter = Loc.Win32Filter("dialog.bg_image_filter"),
+                nFilterIndex = 1,
+                lpstrFile = buf,
+                nMaxFile = maxChars,
+                lpstrTitle = Loc.T("dialog.bg_image_title"),
+                Flags = 0x00080000 /* OFN_EXPLORER */ | 0x00001000 /* OFN_FILEMUSTEXIST */ | 0x00000800 /* OFN_PATHMUSTEXIST */ | 0x00000008 /* OFN_NOCHANGEDIR */
+            };
+            var ok = RunWithTaskbarOwnedDialog(ownerHwnd, () => GetOpenFileNameW(ref ofn));
+            if (!ok) return null;
+            var path = Marshal.PtrToStringUni(buf);
+            return string.IsNullOrWhiteSpace(path) ? null : path;
+        }
+        catch { return null; }
+        finally { Marshal.FreeHGlobal(buf); }
+    }
+
+    /// <summary>
+    /// Opens a native Win32 save-file dialog for exporting a theme-pack (.tgcomp).
+    /// </summary>
+    public static string? PickSaveThemePackFile(nint ownerHwnd, string defaultFileName)
+    {
+        const int maxChars = 1024;
+        var buf = Marshal.AllocHGlobal(maxChars * sizeof(char));
+        try
+        {
+            var initial = (defaultFileName ?? "my-theme-1.0.0.tgcomp").Trim();
+            var chars = initial.ToCharArray();
+            var len = Math.Min(chars.Length, maxChars - 1);
+            Marshal.Copy(chars, 0, buf, len);
+            Marshal.WriteInt16(buf, len * sizeof(char), 0);
+            var ofn = new OPENFILENAMEW
+            {
+                lStructSize = Marshal.SizeOf<OPENFILENAMEW>(),
+                hwndOwner = ownerHwnd,
+                lpstrFilter = Loc.Win32Filter("dialog.theme_export_filter"),
+                nFilterIndex = 1,
+                lpstrFile = buf,
+                nMaxFile = maxChars,
+                lpstrTitle = Loc.T("dialog.theme_export_title"),
+                lpstrDefExt = "tgcomp",
+                Flags = 0x00080000 /* OFN_EXPLORER */ | 0x00000002 /* OFN_OVERWRITEPROMPT */ | 0x00000800 /* OFN_PATHMUSTEXIST */ | 0x00000008 /* OFN_NOCHANGEDIR */
+            };
+            var ok = RunWithTaskbarOwnedDialog(ownerHwnd, () => GetSaveFileNameW(ref ofn));
+            if (!ok) return null;
+            var path = Marshal.PtrToStringUni(buf);
+            return string.IsNullOrWhiteSpace(path) ? null : path;
+        }
+        catch { return null; }
+        finally { Marshal.FreeHGlobal(buf); }
+    }
+
+    /// <summary>
     /// Opens a native Win32 save-file dialog for exporting history records (JSON / Markdown).
     /// </summary>
     public static (string? Path, int FilterIndex) PickSaveHistoryFile(nint ownerHwnd, string defaultFileName)
@@ -1777,6 +1955,389 @@ public static class Win32Shell
             }
         }
         return false;
+    }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, long> _coldLaunchCooldownMs =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Activates an already-running Agent window (or wakes it from tray), or cold-launches
+    /// the Agent if it is not currently running. Uses custom path first, then automatic
+    /// discovery (MSIX, Uninstall registry, PATH shim, exe_hints, wake_uri).
+    /// </summary>
+    public static (bool Ok, bool ColdStarted, string Message) LaunchOrFocusAgent(
+        string agentKey, string? customExePath = null)
+    {
+        var comp = ComponentRegistry.GetAgent(agentKey);
+        var displayName = comp?.DisplayName ?? ComponentRegistry.GetAgentDisplayName(agentKey);
+        var wm = comp?.Manifest.WindowMatch;
+
+        // 1. If already running with a visible window, focus it directly.
+        var existingWindow = FindBestAgentWindow(agentKey, null);
+        if (existingWindow is not null)
+        {
+            var (focused, msg) = FocusAgentWindow(agentKey, null, null);
+            return (focused, false, msg);
+        }
+
+        // 2. If running in background / system tray, wake the running process cleanly.
+        if (TryWakeRunningAgentProcess(wm?.ProcessNames))
+        {
+            return (true, false, Loc.F("focus.woke_generic", displayName));
+        }
+
+        // 3. Cold-start debounce (2.5s per agent) to avoid spawning duplicate instances on rapid clicks.
+        var now = Environment.TickCount64;
+        if (_coldLaunchCooldownMs.TryGetValue(agentKey, out var lastTick) && now - lastTick < 2500)
+        {
+            return (true, true, Loc.F("launch.starting", displayName));
+        }
+        _coldLaunchCooldownMs[agentKey] = now;
+
+        // 3a. Manual custom executable path configured by user.
+        if (!string.IsNullOrWhiteSpace(customExePath))
+        {
+            var expanded = Environment.ExpandEnvironmentVariables(customExePath.Trim());
+            if (File.Exists(expanded) && TryStartDetachedExecutable(expanded))
+            {
+                return (true, true, Loc.F("launch.started", displayName));
+            }
+        }
+
+        // 3b. MSIX / AppX packaged host (prefer wake_uri or package relative exe).
+        if (!string.IsNullOrWhiteSpace(wm?.AppxFamilyPrefix))
+        {
+            if (!string.IsNullOrWhiteSpace(wm.WakeUri) && TryLaunchUri(wm.WakeUri))
+            {
+                return (true, true, Loc.F("launch.started", displayName));
+            }
+            if (!string.IsNullOrWhiteSpace(wm.AppxRelativeExe))
+            {
+                var pkgPath = GetInstalledPackagePath(wm.AppxFamilyPrefix);
+                if (!string.IsNullOrWhiteSpace(pkgPath))
+                {
+                    var exe = Path.Combine(pkgPath, wm.AppxRelativeExe);
+                    if (File.Exists(exe) && TryStartDetachedExecutable(exe))
+                    {
+                        return (true, true, Loc.F("launch.started", displayName));
+                    }
+                }
+            }
+        }
+
+        // 3c. Auto-discover executable via Uninstall Registry, PATH shim, and manifest exe_hints.
+        var discoveredExe = TryDiscoverAgentExecutable(comp);
+        if (!string.IsNullOrWhiteSpace(discoveredExe) && TryStartDetachedExecutable(discoveredExe))
+        {
+            return (true, true, Loc.F("launch.started", displayName));
+        }
+
+        // 3d. URI protocol fallback (antigravity://, codex://, dsh://open).
+        if (!string.IsNullOrWhiteSpace(wm?.WakeUri) && TryLaunchUri(wm.WakeUri))
+        {
+            return (true, true, Loc.F("launch.started", displayName));
+        }
+
+        _coldLaunchCooldownMs.TryRemove(agentKey, out _);
+        return (false, false, Loc.F("launch.not_found", displayName));
+    }
+
+    private static bool TryStartDetachedExecutable(string exePath)
+    {
+        try
+        {
+            var workDir = Path.GetDirectoryName(exePath);
+            if (string.IsNullOrWhiteSpace(workDir) || !Directory.Exists(workDir))
+            {
+                workDir = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            }
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = exePath,
+                WorkingDirectory = workDir,
+                UseShellExecute = true
+            });
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static string? TryDiscoverAgentExecutable(InstalledAgentComponent? comp)
+    {
+        if (comp is null) return null;
+        var wm = comp.Manifest.WindowMatch;
+        var procNames = (wm?.IdentifyProcessNames is { Count: > 0 } ? wm.IdentifyProcessNames : wm?.ProcessNames)
+            ?.Where(p => !string.IsNullOrWhiteSpace(p)
+                && !p.Equals("WindowsTerminal.exe", StringComparison.OrdinalIgnoreCase)
+                && !p.Equals("cmd.exe", StringComparison.OrdinalIgnoreCase)
+                && !p.Equals("powershell.exe", StringComparison.OrdinalIgnoreCase)
+                && !p.Equals("pwsh.exe", StringComparison.OrdinalIgnoreCase))
+            .Select(p => Path.GetFileName(p.Trim()))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList() ?? [];
+
+        // A. Manifest exe_hints (exact file, directory containing process exe, or wildcard parent)
+        if (comp.Manifest.Detect?.ExeHints is { Count: > 0 })
+        {
+            foreach (var rawHint in comp.Manifest.Detect.ExeHints)
+            {
+                if (string.IsNullOrWhiteSpace(rawHint)) continue;
+                var expanded = Environment.ExpandEnvironmentVariables(rawHint.Trim());
+                if (expanded.Contains('*'))
+                {
+                    var parent = Path.GetDirectoryName(expanded);
+                    var pattern = Path.GetFileName(expanded);
+                    if (!string.IsNullOrWhiteSpace(parent) && Directory.Exists(parent) && !string.IsNullOrWhiteSpace(pattern))
+                    {
+                        try
+                        {
+                            foreach (var hit in Directory.EnumerateFileSystemEntries(parent, pattern))
+                            {
+                                if (File.Exists(hit) && hit.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                                    return hit;
+                                if (Directory.Exists(hit))
+                                {
+                                    var found = FindExeInDirectory(hit, procNames);
+                                    if (found is not null) return found;
+                                }
+                            }
+                        }
+                        catch { }
+                    }
+                    continue;
+                }
+
+                if (File.Exists(expanded)) return expanded;
+                if (Directory.Exists(expanded))
+                {
+                    var found = FindExeInDirectory(expanded, procNames);
+                    if (found is not null) return found;
+                }
+            }
+        }
+
+        // B. Windows Uninstall Registry (handles custom drives like D:\DeepSeek Harness)
+        var regExe = TryFindExecutableViaUninstallRegistry(comp.DisplayName, procNames);
+        if (regExe is not null) return regExe;
+
+        // C. PATH lookup (e.g. dsh.cmd -> <root>\DeepSeek Harness.exe, or direct exe on PATH)
+        var pathExe = TryFindExecutableFromPath(comp.Id, procNames);
+        if (pathExe is not null) return pathExe;
+
+        return null;
+    }
+
+    private static string? FindExeInDirectory(string dir, List<string> procNames)
+    {
+        foreach (var proc in procNames)
+        {
+            var direct = Path.Combine(dir, proc);
+            if (File.Exists(direct)) return direct;
+            var inApp = Path.Combine(dir, "app", proc);
+            if (File.Exists(inApp)) return inApp;
+        }
+        return null;
+    }
+
+    private static string? TryFindExecutableViaUninstallRegistry(string displayName, List<string> procNames)
+    {
+        var roots = new (Microsoft.Win32.RegistryKey Hive, string SubKey)[]
+        {
+            (Microsoft.Win32.Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Uninstall"),
+            (Microsoft.Win32.Registry.LocalMachine, @"Software\Microsoft\Windows\CurrentVersion\Uninstall"),
+            (Microsoft.Win32.Registry.LocalMachine, @"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
+        };
+
+        foreach (var (hive, subKeyPath) in roots)
+        {
+            try
+            {
+                using var root = hive.OpenSubKey(subKeyPath);
+                if (root is null) continue;
+                foreach (var name in root.GetSubKeyNames())
+                {
+                    try
+                    {
+                        using var appKey = root.OpenSubKey(name);
+                        if (appKey is null) continue;
+                        var regName = appKey.GetValue("DisplayName") as string;
+                        if (string.IsNullOrWhiteSpace(regName) ||
+                            !regName.Contains(displayName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+
+                        var loc = (appKey.GetValue("InstallLocation") as string)?.Trim().Trim('"');
+                        if (!string.IsNullOrWhiteSpace(loc) && Directory.Exists(loc))
+                        {
+                            var found = FindExeInDirectory(loc, procNames);
+                            if (found is not null) return found;
+                        }
+
+                        var dispIcon = (appKey.GetValue("DisplayIcon") as string)?.Trim();
+                        if (!string.IsNullOrWhiteSpace(dispIcon))
+                        {
+                            var comma = dispIcon.LastIndexOf(',');
+                            if (comma > 0) dispIcon = dispIcon[..comma];
+                            dispIcon = dispIcon.Trim().Trim('"');
+                            if (dispIcon.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && File.Exists(dispIcon))
+                            {
+                                return dispIcon;
+                            }
+                            var iconDir = Path.GetDirectoryName(dispIcon);
+                            if (!string.IsNullOrWhiteSpace(iconDir) && Directory.Exists(iconDir))
+                            {
+                                var found = FindExeInDirectory(iconDir, procNames);
+                                if (found is not null) return found;
+                            }
+                        }
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+        }
+        return null;
+    }
+
+    private static string? TryFindExecutableFromPath(string agentId, List<string> procNames)
+    {
+        var pathEnv = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
+        var dirs = pathEnv.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+        foreach (var dir in dirs)
+        {
+            if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir)) continue;
+            foreach (var proc in procNames)
+            {
+                var direct = Path.Combine(dir, proc);
+                if (File.Exists(direct)) return direct;
+            }
+            if (string.Equals(agentId, "deepseek_harness", StringComparison.OrdinalIgnoreCase))
+            {
+                var shim = Path.Combine(dir, "dsh.cmd");
+                if (File.Exists(shim))
+                {
+                    var parent = Directory.GetParent(dir)?.FullName;
+                    if (!string.IsNullOrWhiteSpace(parent))
+                    {
+                        var found = FindExeInDirectory(parent, procNames);
+                        if (found is not null) return found;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Reads the host application's native icon bytes (PNG/ICO) into memory with
+    /// FILE_SHARE_DELETE so Traygent NEVER holds an OS file lock on external host folders.
+    /// Falls back to the component's bundled icon if no host icon is found.
+    /// </summary>
+    public static byte[]? TryLoadHostAppIconBytes(string agentKey, bool isDark, string? customExePath = null)
+    {
+        var comp = ComponentRegistry.GetAgent(agentKey);
+        var assets = comp?.Manifest.Assets;
+        var wm = comp?.Manifest.WindowMatch;
+        var candidates = new List<string>();
+
+        // 1. User custom executable's neighboring resources/icon.png or icon.ico
+        if (!string.IsNullOrWhiteSpace(customExePath))
+        {
+            var expanded = Environment.ExpandEnvironmentVariables(customExePath.Trim());
+            var dir = Path.GetDirectoryName(expanded);
+            if (!string.IsNullOrWhiteSpace(dir))
+            {
+                candidates.Add(Path.Combine(dir, "resources", "icon.png"));
+                candidates.Add(Path.Combine(dir, "resources", "app.asar.unpacked", "icon.ico"));
+                candidates.Add(Path.Combine(dir, "icon.ico"));
+            }
+        }
+
+        // 2. MSIX / AppX host icons (e.g. Codex Desktop)
+        if (!string.IsNullOrWhiteSpace(wm?.AppxFamilyPrefix) && assets is not null)
+        {
+            var pkgPath = GetInstalledPackagePath(wm.AppxFamilyPrefix);
+            if (!string.IsNullOrWhiteSpace(pkgPath))
+            {
+                if (isDark && !string.IsNullOrWhiteSpace(assets.AppxIconDarkRelative))
+                    candidates.Add(Path.Combine(pkgPath, assets.AppxIconDarkRelative));
+                if (!isDark && !string.IsNullOrWhiteSpace(assets.AppxIconLightRelative))
+                    candidates.Add(Path.Combine(pkgPath, assets.AppxIconLightRelative));
+                if (!string.IsNullOrWhiteSpace(assets.AppxIconFallbackRelative))
+                    candidates.Add(Path.Combine(pkgPath, assets.AppxIconFallbackRelative));
+            }
+        }
+
+        // 3. Declared host_icon_candidates (e.g. Antigravity icon.ico, DSH icon.png)
+        if (assets?.HostIconCandidates is { Count: > 0 })
+        {
+            foreach (var raw in assets.HostIconCandidates)
+            {
+                if (!string.IsNullOrWhiteSpace(raw))
+                    candidates.Add(ComponentRegistry.ExpandEnvPath(raw));
+            }
+        }
+
+        // 4. Auto-discovered host executable directory (Uninstall registry / PATH shim / exe_hints)
+        var discoveredExe = TryDiscoverAgentExecutable(comp);
+        if (!string.IsNullOrWhiteSpace(discoveredExe))
+        {
+            var dir = Path.GetDirectoryName(discoveredExe);
+            if (!string.IsNullOrWhiteSpace(dir))
+            {
+                candidates.Add(Path.Combine(dir, "resources", "icon.png"));
+                candidates.Add(Path.Combine(dir, "resources", "app.asar.unpacked", "icon.ico"));
+                candidates.Add(Path.Combine(dir, "icon.ico"));
+            }
+        }
+
+        // 5. Fallback to component's own bundled icon
+        if (comp is not null && assets is not null)
+        {
+            if (isDark && !string.IsNullOrWhiteSpace(assets.IconDark))
+                candidates.Add(Path.Combine(comp.RootDir, assets.IconDark));
+            if (!string.IsNullOrWhiteSpace(assets.Icon))
+                candidates.Add(Path.Combine(comp.RootDir, assets.Icon));
+            if (!isDark && !string.IsNullOrWhiteSpace(assets.IconDark))
+                candidates.Add(Path.Combine(comp.RootDir, assets.IconDark));
+        }
+
+        foreach (var path in candidates)
+        {
+            var bytes = TryReadFileBytesNoLock(path);
+            if (bytes is not null) return bytes;
+        }
+        return null;
+    }
+
+    private static byte[]? TryReadFileBytesNoLock(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return null;
+        try
+        {
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            if (fs.Length <= 0 || fs.Length > 4 * 1024 * 1024) return null;
+            var buf = new byte[fs.Length];
+            var total = 0;
+            while (total < buf.Length)
+            {
+                var n = fs.Read(buf, total, buf.Length - total);
+                if (n <= 0) break;
+                total += n;
+            }
+            if (total <= 0) return null;
+            if (total != buf.Length) Array.Resize(ref buf, total);
+            return buf;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private static bool TryLaunchUri(string uri)

@@ -12,7 +12,7 @@
 
 > *本文件由 AI 輔助生成，僅供參考；如發現翻譯錯誤或表達不佳之處，歡迎隨時提交 PR 協助改進！*
 
-# Traygent (v1.0.1)
+# Traygent (v1.0.2)
 
 > 專為 Windows 11 打造的桌面工作列左側 AI Agent 效率小工具，支援即時狀態提醒、快速審批、互動式問答與一鍵切換視窗 —— 以 **Rust**（`dock-hub` / `dock-ctl` / 獨立介面卡）+ **WinUI 3**（`Traygent.UI`）建置。
 

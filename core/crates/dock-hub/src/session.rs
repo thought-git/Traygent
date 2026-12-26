@@ -15,17 +15,31 @@ impl SessionReducer {
         let entry = self.sessions.entry(key).or_insert_with(|| SessionView {
             agent: event.agent.clone(),
             session_id: event.session_id.clone(),
+            turn_id: None,
             project_label: event.project_label.clone(),
             state: SessionRunState::Running,
             pending_count: 0,
             unread_completed: 0,
             unread_errors: 0,
             last_activity_summary: None,
+            quota: None,
             updated_tick_ms: now,
         });
 
+        // A missing or completed turn must never fall back to an earlier target.
+        match (&event.agent, event.event_kind) {
+            (_, EventKind::Stop) => entry.turn_id = None,
+            (AgentKind::Antigravity, EventKind::PreInvocation) |
+            (AgentKind::DeepseekHarness, EventKind::SessionStart) |
+            (AgentKind::Codex, _) => entry.turn_id = event.turn_id.clone(),
+            (AgentKind::Antigravity, EventKind::PostInvocation | EventKind::SessionStart) => entry.turn_id = None,
+            _ => {}
+        }
         if event.project_label.is_some() {
             entry.project_label = event.project_label.clone();
+        }
+        if event.quota.is_some() {
+            entry.quota = event.quota.clone();
         }
         entry.updated_tick_ms = now;
 

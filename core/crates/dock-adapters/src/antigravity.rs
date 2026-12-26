@@ -167,6 +167,9 @@ impl AgentAdapter for AntigravityAdapter {
             tool,
             termination_reason,
             fully_idle,
+            quota: obj
+                .get("quota")
+                .and_then(|q| serde_json::from_value(q.clone()).ok()),
             capabilities,
         })
     }

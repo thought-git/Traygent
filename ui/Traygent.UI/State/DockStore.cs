@@ -53,6 +53,20 @@ public sealed class DockStore
         public bool SoundDone { get; set; } = false;
     }
 
+    public sealed class CustomAppearanceDto
+    {
+        public string? FlyoutBackground { get; set; }
+        public string? AccentColor { get; set; }
+        public string? TextPrimaryColor { get; set; }
+        public string? TextSecondaryColor { get; set; }
+        public string? BackgroundImagePath { get; set; }
+        public double BackgroundImageOpacity { get; set; } = 0.25;
+        public string BackgroundImageStretch { get; set; } = "UniformToFill";
+        public double BackgroundImageScale { get; set; } = 1.0;
+        public double BackgroundImageOffsetX { get; set; } = 0.0;
+        public double BackgroundImageOffsetY { get; set; } = 0.0;
+    }
+
     private sealed class UiPrefsDto
     {
         public bool SoundEnabled { get; set; } = true;
@@ -62,12 +76,15 @@ public sealed class DockStore
         public int NoticeAcknowledgedVersion { get; set; }
         public int SoundVolumePercent { get; set; } = 80;
         public string ThemeMode { get; set; } = "system";
+        public string? ActiveThemePackId { get; set; }
+        public CustomAppearanceDto? CustomAppearance { get; set; }
         public string LanguageMode { get; set; } = "system";
         public string FontPreset { get; set; } = "noto_soft";
         public string? CustomFontPath { get; set; }
         public string? CustomFontName { get; set; }
         public List<string>? AgentOrder { get; set; }
         public Dictionary<string, AgentAlertRuleDto>? AlertRules { get; set; }
+        public Dictionary<string, string>? CustomLaunchPaths { get; set; }
     }
 
     public bool IsConnected { get; private set; }
@@ -83,6 +100,9 @@ public sealed class DockStore
     public bool NeedsFirstRunNotice => NoticeAcknowledgedVersion < CurrentNoticeVersion;
     public int SoundVolumePercent { get; private set; } = 80;
     public string ThemeMode { get; private set; } = "system";
+    public string? ActiveThemePackId { get; private set; }
+    public CustomAppearanceDto CustomAppearance { get; private set; } = new();
+    public int AppearanceRevision { get; private set; }
     public string LanguageMode { get; private set; } = "system";
     public string FontPreset { get; private set; } = "noto_soft";
     public string? CustomFontPath { get; private set; }
@@ -106,6 +126,7 @@ public sealed class DockStore
 
     private readonly List<(string Key, string Name)> _agentOrder = [];
     private readonly Dictionary<string, AgentAlertRuleDto> _alertRules = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, string> _customLaunchPaths = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, ApprovalViewDto> _approvals = new();
     private readonly Dictionary<string, SessionViewDto> _sessions = new();
     private readonly Dictionary<string, (FlashKind Kind, long StartedMs)> _flashes = new();
@@ -168,6 +189,137 @@ public sealed class DockStore
     public void SetSoundEnabled(bool enabled)
     {
         SoundEnabled = enabled;
+        SavePrefs();
+        StateChanged?.Invoke();
+    }
+
+    public string? GetCustomLaunchPath(string agentKey)
+    {
+        if (string.IsNullOrWhiteSpace(agentKey)) return null;
+        return _customLaunchPaths.TryGetValue(agentKey, out var path) && !string.IsNullOrWhiteSpace(path)
+            ? path
+            : null;
+    }
+
+    public void SetCustomLaunchPath(string agentKey, string? path)
+    {
+        if (string.IsNullOrWhiteSpace(agentKey)) return;
+        var trimmed = path?.Trim();
+        if (string.IsNullOrWhiteSpace(trimmed))
+        {
+            if (!_customLaunchPaths.Remove(agentKey)) return;
+        }
+        else
+        {
+            if (_customLaunchPaths.TryGetValue(agentKey, out var existing)
+                && string.Equals(existing, trimmed, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+            _customLaunchPaths[agentKey] = trimmed;
+        }
+        SavePrefs();
+        StateChanged?.Invoke();
+    }
+
+    public void SetActiveThemePack(string? themePackId)
+    {
+        var normalized = string.IsNullOrWhiteSpace(themePackId) ? null : themePackId.Trim();
+        if (string.Equals(ActiveThemePackId, normalized, StringComparison.OrdinalIgnoreCase)) return;
+        ActiveThemePackId = normalized;
+        AppearanceRevision++;
+        SavePrefs();
+        StateChanged?.Invoke();
+    }
+
+    public void UpdateCustomAppearance(
+        string? flyoutBackground = null,
+        bool setFlyoutBg = false,
+        string? accentColor = null,
+        bool setAccent = false,
+        string? textPrimaryColor = null,
+        bool setTextPrimary = false,
+        string? textSecondaryColor = null,
+        bool setTextSecondary = false,
+        double? imageOpacity = null,
+        string? imageStretch = null,
+        double? imageScale = null,
+        double? imageOffsetX = null,
+        double? imageOffsetY = null)
+    {
+        if (setFlyoutBg) CustomAppearance.FlyoutBackground = string.IsNullOrWhiteSpace(flyoutBackground) ? null : flyoutBackground.Trim();
+        if (setAccent) CustomAppearance.AccentColor = string.IsNullOrWhiteSpace(accentColor) ? null : accentColor.Trim();
+        if (setTextPrimary) CustomAppearance.TextPrimaryColor = string.IsNullOrWhiteSpace(textPrimaryColor) ? null : textPrimaryColor.Trim();
+        if (setTextSecondary) CustomAppearance.TextSecondaryColor = string.IsNullOrWhiteSpace(textSecondaryColor) ? null : textSecondaryColor.Trim();
+        if (imageOpacity.HasValue) CustomAppearance.BackgroundImageOpacity = Math.Clamp(imageOpacity.Value, 0.0, 1.0);
+        if (!string.IsNullOrWhiteSpace(imageStretch)) CustomAppearance.BackgroundImageStretch = imageStretch.Trim();
+        if (imageScale.HasValue) CustomAppearance.BackgroundImageScale = Math.Clamp(imageScale.Value, 1.0, 3.0);
+        if (imageOffsetX.HasValue) CustomAppearance.BackgroundImageOffsetX = Math.Clamp(imageOffsetX.Value, -1.0, 1.0);
+        if (imageOffsetY.HasValue) CustomAppearance.BackgroundImageOffsetY = Math.Clamp(imageOffsetY.Value, -1.0, 1.0);
+        ActiveThemePackId = null;
+        AppearanceRevision++;
+        SavePrefs();
+        StateChanged?.Invoke();
+    }
+
+    public (bool Ok, string Message) ImportCustomBackgroundImage(string sourcePath)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(sourcePath) || !File.Exists(sourcePath))
+                return (false, "File not found");
+            var ext = Path.GetExtension(sourcePath).ToLowerInvariant();
+            if (ext is not (".png" or ".jpg" or ".jpeg" or ".webp"))
+                return (false, "Unsupported image format (.png / .jpg / .webp)");
+            var fi = new FileInfo(sourcePath);
+            if (fi.Length <= 0 || fi.Length > 8 * 1024 * 1024)
+                return (false, "Image must be <= 8 MB");
+
+            var dir = Path.Combine(ComponentRegistry.ResolveDataRoot(), "appearance");
+            Directory.CreateDirectory(dir);
+            var dst = Path.Combine(dir, $"custom-bg-{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}{ext}");
+            using (var src = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (var outFs = new FileStream(dst, FileMode.Create, FileAccess.Write, FileShare.Read))
+            {
+                src.CopyTo(outFs);
+            }
+
+            // Best-effort cleanup of previous copied image.
+            var old = CustomAppearance.BackgroundImagePath;
+            if (!string.IsNullOrWhiteSpace(old) && old.StartsWith(dir, StringComparison.OrdinalIgnoreCase))
+            {
+                try { File.Delete(old); } catch { }
+            }
+
+            CustomAppearance.BackgroundImagePath = dst;
+            CustomAppearance.BackgroundImageScale = 1.0;
+            CustomAppearance.BackgroundImageOffsetX = 0.0;
+            CustomAppearance.BackgroundImageOffsetY = 0.0;
+            ActiveThemePackId = null;
+            AppearanceRevision++;
+            SavePrefs();
+            StateChanged?.Invoke();
+            return (true, Path.GetFileName(sourcePath));
+        }
+        catch (Exception ex)
+        {
+            return (false, ex.Message);
+        }
+    }
+
+    public void ClearCustomBackgroundImage()
+    {
+        CustomAppearance.BackgroundImagePath = null;
+        AppearanceRevision++;
+        SavePrefs();
+        StateChanged?.Invoke();
+    }
+
+    public void ResetCustomAppearance()
+    {
+        ActiveThemePackId = null;
+        CustomAppearance = new CustomAppearanceDto();
+        AppearanceRevision++;
         SavePrefs();
         StateChanged?.Invoke();
     }
@@ -462,6 +614,28 @@ public sealed class DockStore
             NoticeAcknowledgedVersion = prefs.NoticeAcknowledgedVersion;
             SoundVolumePercent = Math.Clamp(prefs.SoundVolumePercent, 0, 100);
             ThemeMode = prefs.ThemeMode is "light" or "dark" ? prefs.ThemeMode : "system";
+            ActiveThemePackId = string.IsNullOrWhiteSpace(prefs.ActiveThemePackId) ? null : prefs.ActiveThemePackId.Trim();
+            if (prefs.CustomAppearance is not null)
+            {
+                CustomAppearance = new CustomAppearanceDto
+                {
+                    FlyoutBackground = prefs.CustomAppearance.FlyoutBackground,
+                    AccentColor = prefs.CustomAppearance.AccentColor,
+                    TextPrimaryColor = prefs.CustomAppearance.TextPrimaryColor,
+                    TextSecondaryColor = prefs.CustomAppearance.TextSecondaryColor,
+                    BackgroundImagePath = !string.IsNullOrWhiteSpace(prefs.CustomAppearance.BackgroundImagePath)
+                        && File.Exists(prefs.CustomAppearance.BackgroundImagePath)
+                        ? prefs.CustomAppearance.BackgroundImagePath
+                        : null,
+                    BackgroundImageOpacity = Math.Clamp(prefs.CustomAppearance.BackgroundImageOpacity, 0.0, 1.0),
+                    BackgroundImageStretch = prefs.CustomAppearance.BackgroundImageStretch is "Uniform" or "Fill"
+                        ? prefs.CustomAppearance.BackgroundImageStretch
+                        : "UniformToFill",
+                    BackgroundImageScale = Math.Clamp(prefs.CustomAppearance.BackgroundImageScale <= 0 ? 1.0 : prefs.CustomAppearance.BackgroundImageScale, 1.0, 3.0),
+                    BackgroundImageOffsetX = Math.Clamp(prefs.CustomAppearance.BackgroundImageOffsetX, -1.0, 1.0),
+                    BackgroundImageOffsetY = Math.Clamp(prefs.CustomAppearance.BackgroundImageOffsetY, -1.0, 1.0)
+                };
+            }
             LanguageMode = Loc.IsKnownLocale(prefs.LanguageMode) ? prefs.LanguageMode : "system";
             CustomFontPath = prefs.CustomFontPath;
             CustomFontName = prefs.CustomFontName;
@@ -485,6 +659,17 @@ public sealed class DockStore
                             SoundAction = kv.Value.SoundAction,
                             SoundDone = kv.Value.SoundDone
                         };
+                    }
+                }
+            }
+            if (prefs.CustomLaunchPaths is { Count: > 0 })
+            {
+                _customLaunchPaths.Clear();
+                foreach (var kv in prefs.CustomLaunchPaths)
+                {
+                    if (!string.IsNullOrWhiteSpace(kv.Key) && !string.IsNullOrWhiteSpace(kv.Value))
+                    {
+                        _customLaunchPaths[kv.Key] = kv.Value.Trim();
                     }
                 }
             }
@@ -528,6 +713,8 @@ public sealed class DockStore
                 NoticeAcknowledgedVersion = NoticeAcknowledgedVersion,
                 SoundVolumePercent = SoundVolumePercent,
                 ThemeMode = ThemeMode,
+                ActiveThemePackId = ActiveThemePackId,
+                CustomAppearance = CustomAppearance,
                 LanguageMode = LanguageMode,
                 FontPreset = FontPreset,
                 CustomFontPath = CustomFontPath,
@@ -541,7 +728,10 @@ public sealed class DockStore
                         NotifyDone = kv.Value.NotifyDone,
                         SoundAction = kv.Value.SoundAction,
                         SoundDone = kv.Value.SoundDone
-                    })
+                    }),
+                CustomLaunchPaths = _customLaunchPaths.Count > 0
+                    ? new Dictionary<string, string>(_customLaunchPaths, StringComparer.OrdinalIgnoreCase)
+                    : null
             };
             File.WriteAllText(PrefsPath, JsonSerializer.Serialize(prefs, new JsonSerializerOptions { WriteIndented = true }));
         }
@@ -673,6 +863,144 @@ public sealed class DockStore
         StateChanged?.Invoke();
     }
 
+    private static void DispatchPostTurnExtensions(SessionViewDto session)
+    {
+        DispatchExtensionEvent("on_turn_complete", session, new
+        {
+            @event = "on_turn_complete",
+            agent = session.Agent,
+            session_id = session.SessionId,
+            project_label = session.ProjectLabel,
+            state = session.State,
+            quota = session.Quota
+        });
+    }
+
+    private static void DispatchExtensionEvent(string capability, SessionViewDto? session, object payload)
+    {
+        var exts = ComponentRegistry.Extensions
+            .Where(e => e.Capabilities.Any(c =>
+                string.Equals(c, capability, StringComparison.OrdinalIgnoreCase)
+                || (capability == "on_turn_complete" && string.Equals(c, "post_turn_hook", StringComparison.OrdinalIgnoreCase))))
+            .ToList();
+        if (exts.Count == 0) return;
+
+        var jsonPayload = JsonSerializer.Serialize(payload);
+        _ = Task.Run(() =>
+        {
+            var dataRoot = Path.GetFullPath(ComponentRegistry.ResolveDataRoot());
+            foreach (var ext in exts)
+            {
+                try
+                {
+                    // 1. Declarative Markdown journal logging (zero-code safe path)
+                    if (session is not null && capability is "on_turn_complete" or "on_turn_error")
+                    {
+                        var cfgPath = Path.Combine(ext.RootDir, "config.json");
+                        if (File.Exists(cfgPath))
+                        {
+                            using var doc = JsonDocument.Parse(File.ReadAllText(cfgPath));
+                            if (doc.RootElement.TryGetProperty("relative_log_path", out var relProp))
+                            {
+                                var rel = relProp.GetString();
+                                if (!string.IsNullOrWhiteSpace(rel))
+                                {
+                                    var fullPath = Path.GetFullPath(Path.Combine(dataRoot, rel));
+                                    if (fullPath.StartsWith(dataRoot, StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        var dir = Path.GetDirectoryName(fullPath);
+                                        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                                        var agentName = ComponentRegistry.GetAgentDisplayName(session.Agent);
+                                        var proj = string.IsNullOrWhiteSpace(session.ProjectLabel) ? session.SessionId : session.ProjectLabel;
+                                        var quotaSummary = FormatQuotaForJournal(session.Quota);
+                                        var tag = capability == "on_turn_error" ? " [ERROR]" : "";
+                                        var line = $"- **{DateTime.Now:yyyy-MM-dd HH:mm:ss}** | `{agentName}`{tag} | {proj}{quotaSummary}{Environment.NewLine}";
+                                        File.AppendAllText(fullPath, line);
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 2. Optional executable hook entry (receives JSON event via STDIN, 5s bounded timeout)
+                    if (!string.IsNullOrWhiteSpace(ext.Entry) && !ext.Entry.Contains(".."))
+                    {
+                        var entryPath = Path.GetFullPath(Path.Combine(ext.RootDir, ext.Entry));
+                        var extRoot = Path.GetFullPath(ext.RootDir);
+                        if (entryPath.StartsWith(extRoot, StringComparison.OrdinalIgnoreCase) && File.Exists(entryPath))
+                        {
+                            RunExtensionEntryBounded(entryPath, jsonPayload, 5000);
+                        }
+                    }
+                }
+                catch { }
+            }
+        });
+    }
+
+    private static void RunExtensionEntryBounded(string entryPath, string stdinJson, int timeoutMs)
+    {
+        var ext = Path.GetExtension(entryPath).ToLowerInvariant();
+        var psi = ext switch
+        {
+            ".ps1" => new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "powershell.exe",
+                Arguments = $"-NoProfile -ExecutionPolicy Bypass -File \"{entryPath}\"",
+                UseShellExecute = false,
+                RedirectStandardInput = true,
+                CreateNoWindow = true
+            },
+            ".js" or ".mjs" => new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "node",
+                Arguments = $"\"{entryPath}\"",
+                UseShellExecute = false,
+                RedirectStandardInput = true,
+                CreateNoWindow = true
+            },
+            ".cmd" or ".bat" => new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "cmd.exe",
+                Arguments = $"/C \"\"{entryPath}\"\"",
+                UseShellExecute = false,
+                RedirectStandardInput = true,
+                CreateNoWindow = true
+            },
+            _ => new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = entryPath,
+                UseShellExecute = false,
+                RedirectStandardInput = true,
+                CreateNoWindow = true
+            }
+        };
+        using var proc = System.Diagnostics.Process.Start(psi);
+        if (proc is null) return;
+        try
+        {
+            proc.StandardInput.Write(stdinJson);
+            proc.StandardInput.Close();
+        }
+        catch { }
+        if (!proc.WaitForExit(timeoutMs))
+        {
+            try { proc.Kill(entireProcessTree: true); } catch { }
+        }
+    }
+
+    private static string FormatQuotaForJournal(QuotaSnapshotDto? q)
+    {
+        if (q is null) return string.Empty;
+        var items = new List<string>();
+        if (!string.IsNullOrWhiteSpace(q.TurnCost)) items.Add($"Turn {q.Currency ?? ""} {q.TurnCost}".Trim());
+        if (q.TurnTotalTokens is > 0) items.Add($"{q.TurnTotalTokens.Value} tokens");
+        if (q.FiveHourRemainingPct.HasValue) items.Add($"5h left {q.FiveHourRemainingPct.Value}%");
+        if (q.WeeklyRemainingPct.HasValue) items.Add($"7d left {q.WeeklyRemainingPct.Value}%");
+        if (!string.IsNullOrWhiteSpace(q.Balance)) items.Add($"Balance {q.Currency ?? ""} {q.Balance}".Trim());
+        return items.Count > 0 ? $" | {string.Join(" · ", items)}" : string.Empty;
+    }
+
     public void ApplySessionUpdated(SessionUpdatedDto evt)
     {
         HubEpoch = evt.HubEpoch;
@@ -688,6 +1016,7 @@ public sealed class DockStore
         {
             // Automatically disable per-conversation auto-approve once the conversation reaches Completed.
             _autoApproveSessions.Remove(BuildSessionAutoApproveKey(evt.Session.Agent, evt.Session.SessionId));
+            DispatchPostTurnExtensions(evt.Session);
         }
         if (evt.Session.State == "waiting" && prev?.State != "waiting" && evt.Session.PendingCount == 0)
         {
@@ -695,6 +1024,14 @@ public sealed class DockStore
         }
         if (evt.Session.UnreadErrors > prevErrors)
         {
+            DispatchExtensionEvent("on_turn_error", evt.Session, new
+            {
+                @event = "on_turn_error",
+                agent = evt.Session.Agent,
+                session_id = evt.Session.SessionId,
+                project_label = evt.Session.ProjectLabel,
+                state = evt.Session.State
+            });
             if (FlyoutVisible)
             {
                 // Already displayed live in the open flyout -> treat as read automatically.

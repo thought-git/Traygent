@@ -100,6 +100,9 @@ impl AgentAdapter for DshCodexAdapter {
                 .and_then(Value::as_str)
                 .map(ToString::to_string),
             fully_idle: None,
+            quota: obj
+                .get("quota")
+                .and_then(|q| serde_json::from_value(q.clone()).ok()),
             capabilities,
         })
     }

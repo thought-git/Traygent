@@ -1,4 +1,5 @@
 pub mod input;
+mod task_control;
 pub mod output;
 pub mod transport;
 pub mod watchdog;
@@ -81,7 +82,7 @@ pub fn execute_hook_bytes(
         }
     };
 
-    let event = match adapter.parse(&bytes) {
+    let mut event = match adapter.parse(&bytes) {
         Ok(ev) => ev,
         Err(AdapterError::InputTooLarge) => {
             return adapter.fallback(FallbackContext {
@@ -100,6 +101,10 @@ pub fn execute_hook_bytes(
             });
         }
     };
+
+    if event.agent == dock_protocol::AgentKind::Antigravity && task_control::observe(&mut event) {
+        return HookOutput::json_ok(serde_json::json!({"terminationBehavior":"terminate"}));
+    }
 
     // Evaluate deterministic baseline policy using shared dock-policy crate so offline / watchdog
     // fallbacks stay strictly consistent with Hub risk classification.

@@ -244,3 +244,115 @@ dock-ctl.exe component build-registry `
 用户可通过两种方式安装你的组件：
 1. **离线导入**：设置 → 组件与更新 → 导入 `.tgcomp`；
 2. **自定义在线源**：设置环境变量 `TRAYGENT_REGISTRY_URL=https://.../registry.json` 后在应用内一键检查更新与安装。
+
+---
+
+## 五、外观主题包（`theme-pack`）与功能扩展包（`extension-pack`）
+
+自 `v1.0.2` 起，Traygent 开放四类标准 `.tgcomp` 组件（统一支持 `init` / `validate` / `test` / `watch` / `doctor` / `pack` / 安装 / 更新 / 回滚 / 卸载）：
+
+### 5.1 外观主题包（`theme-pack`，支持自定义配色与背景图片，零代码执行）
+
+目录结构：
+```text
+theme-mytheme/
+  manifest.json
+  theme.json
+  assets/
+    bg.png        # 可选：.png / .jpg / .jpeg / .webp，单文件 <= 8 MiB，禁止 .. 路径穿越
+```
+
+`manifest.json`：
+```json
+{
+  "schema_version": 1,
+  "kind": "theme-pack",
+  "id": "ocean_glass",
+  "display_name": "Ocean Glass",
+  "version": "1.0.0",
+  "author": "YourName",
+  "trust_tier": "community",
+  "min_core_version": "1.0.2",
+  "theme": {
+    "theme_file": "theme.json",
+    "base_mode": "dark",
+    "preview_accent": "#2AA8FF"
+  }
+}
+```
+
+`theme.json`（支持颜色与图片字段）：
+```json
+{
+  "name": "Ocean Glass",
+  "flyout_background": "#FF0B1324",
+  "card_background": "#FF121E36",
+  "card_border": "#FF253A63",
+  "accent": "#FF2AA8FF",
+  "background_image": "assets/bg.png",
+  "background_image_opacity": 0.25,
+  "background_image_stretch": "UniformToFill"
+}
+```
+> 浮窗背景图采用 `FileShare.ReadWrite | FileShare.Delete` 内存加载，绝不锁定磁盘文件；在「组件管理 → 外观」中可一键启用或恢复默认外观。
+
+### 5.2 功能扩展包（`extension-pack`，开放全生命周期接入点）
+
+`manifest.json`：
+```json
+{
+  "schema_version": 1,
+  "kind": "extension-pack",
+  "id": "webhook_notify",
+  "display_name": "Webhook Notifier",
+  "version": "1.0.0",
+  "author": "YourName",
+  "trust_tier": "community",
+  "min_core_version": "1.0.2",
+  "protocol_version": 1,
+  "extension": {
+    "capabilities": ["on_turn_complete", "on_turn_error"],
+    "entry": "payload/handler.ps1",
+    "config_file": "config.json"
+  }
+}
+```
+
+开放的标准扩展能力（`extension.capabilities`）：
+| 能力名 | 触发时机 / 用途 |
+| :--- | :--- |
+| `on_session_start` | 对话开始时触发 |
+| `on_pre_approval` | 收到待确认审批卡片时触发 |
+| `on_approval_resolved` | 用户允许 / 拒绝 / 回复后触发 |
+| `on_turn_complete`（兼容 `post_turn_hook`） | 对话完成时触发（附带项目、本轮消耗与剩余额度） |
+| `on_turn_error` | 对话报错时触发 |
+| `quota_provider` | 自定义额度 / 余额查询数据源 |
+| `policy_rules` | 声明式自定义风险规则（纯 JSON，无代码执行） |
+| `quick_action` | 浮窗 / 组件卡片自定义快捷动作 |
+| `tray_menu_item` | 任务栏胶囊右键菜单自定义入口 |
+
+> 执行安全边界：带 `entry`（支持 `.ps1` / `.js` / `.cmd` / `.exe`）的扩展通过 STDIN 接收标准化 JSON 事件，在后台线程限时 5 秒执行，绝不阻塞 UI。
+
+---
+
+## 六、内置组件调试器（`dock-ctl component` DevKit）
+
+安装目录自带 `dock-ctl.exe` 提供一站式组件脚手架、校验、模拟事件回放、热重载监听与体检能力：
+
+```powershell
+# 1. 一键生成四类组件脚手架模板
+dock-ctl.exe component init theme-pack my_theme --out .\my_theme
+dock-ctl.exe component init extension-pack my_ext --out .\my_ext
+
+# 2. 深度校验 manifest、图片格式/大小（<=8MiB）、防路径穿越与能力白名单
+dock-ctl.exe component validate .\my_theme
+
+# 3. 模拟真实事件回放测试（支持 stop / approval / error / start，输出耗时、退出码与 stdout）
+dock-ctl.exe component test .\my_ext --event stop
+
+# 4. 热重载监听：保存即自动校验并热同步到 Traygent 运行目录，无需重复打包导入
+dock-ctl.exe component watch .\my_theme
+
+# 5. 一键体检所有已安装组件（含冲突与缺失资产检测）
+dock-ctl.exe component doctor
+```

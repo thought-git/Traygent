@@ -81,7 +81,7 @@ public sealed record CompatibilityResult(
 /// </summary>
 public static class ComponentManagerClient
 {
-    public const string CurrentCoreVersion = "1.0.1";
+    public const string CurrentCoreVersion = "1.0.2";
     public const int CurrentProtocolVersion = 1;
     public const string OfficialRegistryUrl = "https://raw.githubusercontent.com/thought-git/Traygent-Registry/main/registry.json";
     public const string LatestReleaseApiUrl = "https://api.github.com/repos/thought-git/Traygent/releases/latest";
@@ -372,6 +372,103 @@ public static class ComponentManagerClient
             {
                 try { File.Delete(tempDownload); } catch { }
             }
+        }
+    }
+
+    public static async Task<ComponentOpResult> ExportThemePackAsync(
+        string outputTgcompPath,
+        string displayName,
+        string author,
+        string baseMode,
+        Traygent.UI.State.DockStore.CustomAppearanceDto appearance)
+    {
+        var cleanName = string.IsNullOrWhiteSpace(displayName) ? "Custom Theme" : displayName.Trim();
+        var cleanAuthor = string.IsNullOrWhiteSpace(author) ? "Community" : author.Trim();
+        var idChars = cleanName
+            .ToLowerInvariant()
+            .Select(c => char.IsAsciiLetterOrDigit(c) ? c : '_')
+            .ToArray();
+        var rawId = new string(idChars).Trim('_');
+        while (rawId.Contains("__")) rawId = rawId.Replace("__", "_");
+        var id = string.IsNullOrWhiteSpace(rawId) ? $"custom_theme_{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}" : rawId;
+        if (id.Length > 40) id = id[..40].TrimEnd('_');
+
+        var stageDir = Path.Combine(Path.GetTempPath(), $"traygent-theme-export-{Guid.NewGuid():N}");
+        try
+        {
+            Directory.CreateDirectory(stageDir);
+            string? relBg = null;
+            if (!string.IsNullOrWhiteSpace(appearance.BackgroundImagePath) && File.Exists(appearance.BackgroundImagePath))
+            {
+                var ext = Path.GetExtension(appearance.BackgroundImagePath).ToLowerInvariant();
+                if (ext is ".png" or ".jpg" or ".jpeg" or ".webp")
+                {
+                    var assetsDir = Path.Combine(stageDir, "assets");
+                    Directory.CreateDirectory(assetsDir);
+                    var dstImg = Path.Combine(assetsDir, $"bg{ext}");
+                    using (var src = new FileStream(appearance.BackgroundImagePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    using (var dst = new FileStream(dstImg, FileMode.Create, FileAccess.Write, FileShare.Read))
+                    {
+                        src.CopyTo(dst);
+                    }
+                    relBg = $"assets/bg{ext}";
+                }
+            }
+
+            var accent = string.IsNullOrWhiteSpace(appearance.AccentColor) ? "#38BDF8" : appearance.AccentColor.Trim();
+            var manifestObj = new Dictionary<string, object?>
+            {
+                ["schema_version"] = 1,
+                ["kind"] = "theme-pack",
+                ["id"] = id,
+                ["display_name"] = cleanName,
+                ["version"] = "1.0.0",
+                ["author"] = cleanAuthor,
+                ["trust_tier"] = "community",
+                ["description"] = $"Exported from Traygent Appearance Studio by {cleanAuthor}",
+                ["min_core_version"] = CurrentCoreVersion,
+                ["accent_color"] = accent,
+                ["theme"] = new Dictionary<string, object?>
+                {
+                    ["theme_file"] = "theme.json",
+                    ["base_mode"] = baseMode is "light" or "dark" ? baseMode : "system",
+                    ["preview_accent"] = accent
+                }
+            };
+
+            var themeObj = new Dictionary<string, object?>
+            {
+                ["name"] = cleanName,
+                ["flyout_background"] = appearance.FlyoutBackground ?? "",
+                ["accent"] = accent,
+                ["text_primary"] = appearance.TextPrimaryColor ?? "",
+                ["text_secondary"] = appearance.TextSecondaryColor ?? "",
+                ["background_image"] = relBg ?? "",
+                ["background_image_opacity"] = Math.Round(Math.Clamp(appearance.BackgroundImageOpacity, 0.0, 1.0), 2),
+                ["background_image_stretch"] = appearance.BackgroundImageStretch,
+                ["background_image_scale"] = Math.Round(Math.Clamp(appearance.BackgroundImageScale, 1.0, 3.0), 2),
+                ["background_image_offset_x"] = Math.Round(Math.Clamp(appearance.BackgroundImageOffsetX, -1.0, 1.0), 3),
+                ["background_image_offset_y"] = Math.Round(Math.Clamp(appearance.BackgroundImageOffsetY, -1.0, 1.0), 3)
+            };
+
+            var jsonOpts = new JsonSerializerOptions { WriteIndented = true };
+            await File.WriteAllTextAsync(Path.Combine(stageDir, "manifest.json"), JsonSerializer.Serialize(manifestObj, jsonOpts));
+            await File.WriteAllTextAsync(Path.Combine(stageDir, "theme.json"), JsonSerializer.Serialize(themeObj, jsonOpts));
+
+            var (ok, stdout, stderr) = await RunDockCtlAsync(["component", "pack", stageDir, "--out", outputTgcompPath]);
+            if (!ok)
+            {
+                return new ComponentOpResult(false, string.IsNullOrWhiteSpace(stderr) ? stdout : stderr);
+            }
+            return new ComponentOpResult(true, outputTgcompPath, "theme-pack", id, "1.0.0");
+        }
+        catch (Exception ex)
+        {
+            return new ComponentOpResult(false, ex.Message);
+        }
+        finally
+        {
+            try { Directory.Delete(stageDir, recursive: true); } catch { }
         }
     }
 

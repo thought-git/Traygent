@@ -10,7 +10,7 @@
   <a href="README.ko-KR.md">한국어</a>
 </p>
 
-# Traygent (v1.0.1)
+# Traygent (v1.0.2)
 
 > 面向 Windows 11 的任务栏左侧 AI Agent 效率小组件，支持实时状态提醒、快捷审批、交互式问答与一键切窗 —— 采用 **Rust**（`dock-hub` / `dock-ctl` / 独立适配器）+ **WinUI 3**（`Traygent.UI`）构建。
 

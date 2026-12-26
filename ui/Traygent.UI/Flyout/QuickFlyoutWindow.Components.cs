@@ -38,8 +38,12 @@ public sealed partial class QuickFlyoutWindow
         var normalStyle = (Style)Application.Current.Resources["SegmentedTabStyle"];
         CompTabAgents.Style = _activeCompKind == "agent-adapter" ? activeStyle : normalStyle;
         CompTabLocales.Style = _activeCompKind == "locale-pack" ? activeStyle : normalStyle;
+        CompTabThemes.Style = _activeCompKind == "theme-pack" ? activeStyle : normalStyle;
+        CompTabExtensions.Style = _activeCompKind == "extension-pack" ? activeStyle : normalStyle;
         CompTabAgents.Content = BuildCenteredTabLabel(Loc.T("comp.tab_agents"));
         CompTabLocales.Content = BuildCenteredTabLabel(Loc.T("comp.tab_locales"));
+        CompTabThemes.Content = BuildCenteredTabLabel(Loc.T("comp.tab_themes"));
+        CompTabExtensions.Content = BuildCenteredTabLabel(Loc.T("comp.tab_extensions"));
     }
 
     private void RefreshExtraLocalesPanel()
@@ -114,6 +118,8 @@ public sealed partial class QuickFlyoutWindow
         SettingsView.Visibility = Visibility.Collapsed;
         AlertSettingsView.Visibility = Visibility.Collapsed;
         NoticeView.Visibility = Visibility.Collapsed;
+        AppearanceView.Visibility = Visibility.Collapsed;
+        ColorPickerView.Visibility = Visibility.Collapsed;
         ComponentsView.Visibility = Visibility.Visible;
 
         UpdateCompTabStyles();
@@ -174,14 +180,9 @@ public sealed partial class QuickFlyoutWindow
             if (res.Ok)
             {
                 ComponentRegistry.Reload();
-                if (string.Equals(res.Kind, "locale-pack", StringComparison.OrdinalIgnoreCase))
+                if (res.Kind is "locale-pack" or "agent-adapter" or "theme-pack" or "extension-pack")
                 {
-                    _activeCompKind = "locale-pack";
-                    UpdateCompTabStyles();
-                }
-                else if (string.Equals(res.Kind, "agent-adapter", StringComparison.OrdinalIgnoreCase))
-                {
-                    _activeCompKind = "agent-adapter";
+                    _activeCompKind = res.Kind;
                     UpdateCompTabStyles();
                 }
 
@@ -356,9 +357,16 @@ public sealed partial class QuickFlyoutWindow
 
         if (allIds.Count == 0)
         {
+            var emptyKey = _activeCompKind switch
+            {
+                "agent-adapter" => "comp.empty_agents",
+                "locale-pack" => "comp.empty_locales",
+                "theme-pack" => "comp.empty_themes",
+                _ => "comp.empty_extensions"
+            };
             ComponentsPanel.Children.Add(new TextBlock
             {
-                Text = _activeCompKind == "agent-adapter" ? Loc.T("comp.empty_agents") : Loc.T("comp.empty_locales"),
+                Text = Loc.T(emptyKey),
                 FontSize = 12,
                 TextWrapping = TextWrapping.Wrap,
                 TextAlignment = TextAlignment.Center,
@@ -384,6 +392,8 @@ public sealed partial class QuickFlyoutWindow
         Win32Shell.AgentBridgeStatus? bridge)
     {
         var isAgent = _activeCompKind == "agent-adapter";
+        var isLocale = _activeCompKind == "locale-pack";
+        var isTheme = _activeCompKind == "theme-pack";
         var displayName = inst?.DisplayName ?? rem?.DisplayName ?? ComponentRegistry.GetAgentDisplayName(id);
         var version = inst?.ActiveVersion ?? rem?.Version ?? "1.0.0";
         var trustTier = inst?.TrustTier ?? rem?.TrustTier ?? "community";
@@ -416,7 +426,7 @@ public sealed partial class QuickFlyoutWindow
             }
             : new FontIcon
             {
-                Glyph = "\uE774",
+                Glyph = isLocale ? "\uE774" : isTheme ? "\uE790" : "\uEA86",
                 FontSize = 12,
                 VerticalAlignment = VerticalAlignment.Center,
                 Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
@@ -501,6 +511,21 @@ public sealed partial class QuickFlyoutWindow
             });
         }
 
+        var customExePath = isAgent && inst is not null ? _store.GetCustomLaunchPath(id) : null;
+        if (!string.IsNullOrWhiteSpace(customExePath))
+        {
+            var pathTb = new TextBlock
+            {
+                Text = Loc.F("comp.custom_exe_label", Path.GetFileName(customExePath)),
+                FontSize = 11,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                MaxLines = 1,
+                Foreground = (Brush)Application.Current.Resources["TextFillColorTertiaryBrush"]
+            };
+            ToolTipService.SetToolTip(pathTb, customExePath);
+            body.Children.Add(pathTb);
+        }
+
         // Row 3: Action buttons
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
         var accentStyle = Application.Current.Resources.TryGetValue("AccentButtonStyle", out var accObj) ? accObj as Style : null;
@@ -545,7 +570,7 @@ public sealed partial class QuickFlyoutWindow
                 actions.Children.Add(updBtn);
             }
 
-            if (!isAgent && !string.Equals(_store.LanguageMode, id, StringComparison.OrdinalIgnoreCase))
+            if (isLocale && !string.Equals(_store.LanguageMode, id, StringComparison.OrdinalIgnoreCase))
             {
                 var useBtn = new Button
                 {
@@ -568,6 +593,162 @@ public sealed partial class QuickFlyoutWindow
                     ShowToast(Loc.F("comp.toast_locale_switched", displayName));
                 };
                 actions.Children.Add(useBtn);
+            }
+
+            if (isTheme)
+            {
+                var isActiveTheme = string.Equals(_store.ActiveThemePackId, id, StringComparison.OrdinalIgnoreCase);
+                var themeBtn = new Button
+                {
+                    Padding = new Thickness(10, 5, 10, 5),
+                    CornerRadius = new CornerRadius(6),
+                    Content = new TextBlock
+                    {
+                        Text = isActiveTheme ? Loc.T("comp.btn_reset_theme") : Loc.T("comp.btn_use_theme"),
+                        FontSize = 11.5,
+                        TextLineBounds = TextLineBounds.Tight
+                    }
+                };
+                themeBtn.Click += (_, _) =>
+                {
+                    if (isActiveTheme)
+                    {
+                        _store.SetActiveThemePack(null);
+                        ShowToast(Loc.T("comp.toast_theme_reset"));
+                    }
+                    else
+                    {
+                        _store.SetActiveThemePack(id);
+                        var th = ComponentRegistry.GetTheme(id);
+                        if (th?.BaseMode is "light" or "dark" or "system")
+                        {
+                            _store.SetThemeMode(th.BaseMode);
+                        }
+                        ShowToast(Loc.F("comp.toast_theme_switched", displayName));
+                    }
+                    ApplyThemeAndFont();
+                    RefreshUi();
+                    RefreshSettingsView();
+                    RenderComponentsList();
+                };
+                actions.Children.Add(themeBtn);
+            }
+
+            if (_activeCompKind == "extension-pack")
+            {
+                var extInfo = ComponentRegistry.Extensions.FirstOrDefault(e => string.Equals(e.Id, id, StringComparison.OrdinalIgnoreCase));
+                if (extInfo is not null)
+                {
+                    var cfgPath = Path.Combine(extInfo.RootDir, "config.json");
+                    if (File.Exists(cfgPath))
+                    {
+                        try
+                        {
+                            using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(cfgPath));
+                            if (doc.RootElement.TryGetProperty("relative_log_path", out var relProp))
+                            {
+                                var rel = relProp.GetString();
+                                if (!string.IsNullOrWhiteSpace(rel))
+                                {
+                                    var logPath = Path.GetFullPath(Path.Combine(ComponentRegistry.ResolveDataRoot(), rel));
+                                    var openLogBtn = new Button
+                                    {
+                                        Padding = new Thickness(9, 5, 9, 5),
+                                        CornerRadius = new CornerRadius(6),
+                                        Content = new TextBlock
+                                        {
+                                            Text = Loc.T("comp.btn_open_ext_log"),
+                                            FontSize = 11.5,
+                                            TextLineBounds = TextLineBounds.Tight
+                                        }
+                                    };
+                                    openLogBtn.Click += (_, _) =>
+                                    {
+                                        try
+                                        {
+                                            var dir = Path.GetDirectoryName(logPath);
+                                            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                                            if (!File.Exists(logPath))
+                                            {
+                                                File.WriteAllText(logPath, "# Traygent Turn Journal\n\n");
+                                            }
+                                            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                                            {
+                                                FileName = logPath,
+                                                UseShellExecute = true
+                                            });
+                                        }
+                                        catch { }
+                                    };
+                                    actions.Children.Add(openLogBtn);
+                                }
+                            }
+                        }
+                        catch { }
+                    }
+                }
+            }
+
+            if (isAgent)
+            {
+                var locateBtn = new Button
+                {
+                    Padding = new Thickness(9, 5, 9, 5),
+                    CornerRadius = new CornerRadius(6),
+                    Content = new TextBlock
+                    {
+                        Text = Loc.T("comp.btn_locate_exe"),
+                        FontSize = 11.5,
+                        TextLineBounds = TextLineBounds.Tight
+                    }
+                };
+                ToolTipService.SetToolTip(locateBtn, Loc.T("comp.btn_locate_exe_tip"));
+                locateBtn.Click += (_, _) =>
+                {
+                    string? picked;
+                    _dialogOpen = true;
+                    _store.IsModalDialogOpen = true;
+                    try
+                    {
+                        picked = Win32Shell.PickAgentExecutableFile(_hwnd, displayName);
+                    }
+                    finally
+                    {
+                        _store.IsModalDialogOpen = false;
+                        _dialogOpen = false;
+                        if (_store.FlyoutVisible) _ = Win32Shell.TrySetForeground(_hwnd);
+                    }
+                    if (!string.IsNullOrWhiteSpace(picked))
+                    {
+                        _store.SetCustomLaunchPath(id, picked);
+                        RenderComponentsList();
+                        ShowToast(Loc.F("comp.toast_exe_saved", displayName));
+                    }
+                };
+                actions.Children.Add(locateBtn);
+
+                if (!string.IsNullOrWhiteSpace(customExePath))
+                {
+                    var clearExeBtn = new Button
+                    {
+                        Style = (Style)Application.Current.Resources["SubtleIconButtonStyle"],
+                        Padding = new Thickness(8, 5, 8, 5),
+                        Content = new TextBlock
+                        {
+                            Text = Loc.T("comp.btn_clear_exe"),
+                            FontSize = 11.5,
+                            TextLineBounds = TextLineBounds.Tight,
+                            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+                        }
+                    };
+                    clearExeBtn.Click += (_, _) =>
+                    {
+                        _store.SetCustomLaunchPath(id, null);
+                        RenderComponentsList();
+                        ShowToast(Loc.F("comp.toast_exe_cleared", displayName));
+                    };
+                    actions.Children.Add(clearExeBtn);
+                }
             }
 
             if (inst.CanRollback && !string.IsNullOrWhiteSpace(inst.PreviousVersion))
@@ -662,10 +843,21 @@ public sealed partial class QuickFlyoutWindow
             return (Loc.F("comp.badge_update", rem.Version), Windows.UI.Color.FromArgb(255, 246, 187, 82));
         if (!isAgent)
         {
-            var isCurrent = string.Equals(_store.LanguageMode, id, StringComparison.OrdinalIgnoreCase);
-            return isCurrent
-                ? (Loc.T("comp.badge_active_locale"), Windows.UI.Color.FromArgb(255, 81, 213, 148))
-                : (Loc.T("comp.badge_installed"), Windows.UI.Color.FromArgb(255, 96, 180, 255));
+            if (_activeCompKind == "locale-pack")
+            {
+                var isCurrent = string.Equals(_store.LanguageMode, id, StringComparison.OrdinalIgnoreCase);
+                return isCurrent
+                    ? (Loc.T("comp.badge_active_locale"), Windows.UI.Color.FromArgb(255, 81, 213, 148))
+                    : (Loc.T("comp.badge_installed"), Windows.UI.Color.FromArgb(255, 96, 180, 255));
+            }
+            if (_activeCompKind == "theme-pack")
+            {
+                var isActive = string.Equals(_store.ActiveThemePackId, id, StringComparison.OrdinalIgnoreCase);
+                return isActive
+                    ? (Loc.T("comp.badge_active_theme"), Windows.UI.Color.FromArgb(255, 81, 213, 148))
+                    : (Loc.T("comp.badge_installed"), Windows.UI.Color.FromArgb(255, 96, 180, 255));
+            }
+            return (Loc.T("comp.badge_installed"), Windows.UI.Color.FromArgb(255, 96, 180, 255));
         }
         if (bridge is not null)
         {

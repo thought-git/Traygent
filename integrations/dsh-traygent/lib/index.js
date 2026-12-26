@@ -1,5 +1,7 @@
+import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -119,6 +121,52 @@ function runDockHook(hookExe, payload, timeoutMs, signal, activeChildren) {
   });
 }
 
+function readDeepSeekApiKey() {
+  const fromEnv = typeof process.env.DEEPSEEK_API_KEY === 'string' ? process.env.DEEPSEEK_API_KEY.trim() : '';
+  if (fromEnv.startsWith('sk-')) return fromEnv;
+  try {
+    const credPath = path.join(os.homedir(), '.dsh', '.credentials.yaml');
+    if (!fs.existsSync(credPath)) return '';
+    const raw = fs.readFileSync(credPath, 'utf8');
+    const m = raw.match(/^\s*DEEPSEEK_API_KEY\s*:\s*["']?([^\s"'\r\n#]+)["']?/m);
+    const key = m?.[1]?.trim() || '';
+    return key.startsWith('sk-') ? key : '';
+  } catch {
+    return '';
+  }
+}
+
+async function fetchDeepSeekBalance(timeoutMs = 1800) {
+  const apiKey = readDeepSeekApiKey();
+  if (!apiKey || typeof fetch !== 'function') return undefined;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch('https://api.deepseek.com/user/balance', {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
+      signal: controller.signal,
+    });
+    if (!res.ok) return undefined;
+    const data = await res.json();
+    const infos = Array.isArray(data?.balance_infos) ? data.balance_infos : [];
+    if (infos.length === 0) return undefined;
+    const chosen = infos.find((x) => String(x?.currency || '').toUpperCase() === 'CNY') || infos[0];
+    const bal = String(chosen?.total_balance ?? '').trim();
+    const cur = String(chosen?.currency || 'CNY').trim().toUpperCase();
+    if (!bal) return undefined;
+    return {
+      kind: 'api_balance',
+      currency: cur,
+      balance: bal,
+    };
+  } catch {
+    return undefined;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function parseJsonSafe(text) {
   try {
     const trimmed = String(text || '').trim();
@@ -156,6 +204,9 @@ export function apply(ctx, config = {}) {
   const sessionCwds = new Map();
   const recentToolCalls = new Map(); // callId -> { name, args }
   const delegatedQuestionCalls = new Set();
+  const turnStartBalances = new Map(); // sid -> { currency, amount }
+  const turnTokenUsage = new Map(); // sid -> { input, output, total }
+  let lastKnownBalance = null;
 
   const rememberToolCall = (callId, name, rawArgs) => {
     if (!callId) return;
@@ -202,19 +253,97 @@ export function apply(ctx, config = {}) {
     void runDockHook(hookExe, payload, 3000, undefined, activeChildren);
   };
 
+  // Scope cancellation to the exact live turn. Never walk up to the parent agent.
+  const turns = new Map();
+  const activeTokenBySid = new Map(); // sid -> token (prevents duplicate start rotation)
+  const endedSubagents = new Set(); // prevents duplicate Stop from turn/end + subagent/end
+  const control = DATA_ROOT && path.join(DATA_ROOT, 'task-control', 'deepseek_harness');
+  let watcher;
+  const beginTurn = (sid, session) => {
+    if (!control || sid === 'dsh-default' || !sid) return undefined;
+    try {
+      const agent = ctx.agents?.get?.(sid);
+      if (!agent || agent.session?.id !== sid) return undefined;
+      const existingToken = activeTokenBySid.get(sid);
+      if (existingToken && turns.get(existingToken)?.agent === agent) {
+        return existingToken;
+      }
+      if (!watcher) {
+        fs.mkdirSync(control, { recursive: true });
+        watcher = fs.watch(control, { persistent: false }, (_, file) => {
+          if (!file || !file.endsWith('.request')) return;
+          const nonce = file.slice(0, -8);
+          const target = turns.get(nonce);
+          if (!target) return;
+          const filename = path.join(control, file);
+          try {
+            if (fs.statSync(filename).size > 2048) return;
+            const r = JSON.parse(fs.readFileSync(filename, 'utf8'));
+            const now = Date.now();
+            if (r.session !== target.sid || r.turn !== nonce || !Number.isSafeInteger(r.expires)
+              || r.expires <= now || r.expires > now + 8000) return;
+            fs.unlinkSync(filename);
+            const liveAgent = ctx.agents?.get?.(target.sid);
+            const ack = (msg) => {
+              try { fs.writeFileSync(path.join(control, nonce + '.ack'), msg); } catch {}
+            };
+            if (!liveAgent || liveAgent !== target.agent || liveAgent.session?.id !== target.sid) return ack('unavailable');
+            try {
+              let result;
+              if (target.parent && typeof ctx.subagents?.interrupt === 'function') {
+                result = ctx.subagents.interrupt(target.sid, { kind: 'user', parentSessionId: target.parent });
+              } else if (typeof liveAgent.cancel === 'function') {
+                result = liveAgent.cancel('user', { keepInbox: true });
+              } else return ack('unavailable');
+              Promise.resolve(result).then(v => ack(v === false ? 'unavailable' : 'requested'), () => ack('unavailable'));
+            } catch { ack('unavailable'); }
+          } catch {}
+        });
+        watcher.on('error', () => { watcher?.close(); watcher = undefined; });
+      }
+      endTurn(sid);
+      const token = randomUUID();
+      const parent = session?.header?.parentSession ?? agent.session.header?.parentSession;
+      turns.set(token, { sid, agent, parent: typeof parent === 'string' ? parent : undefined });
+      activeTokenBySid.set(sid, token);
+      return token;
+    } catch { return undefined; }
+  };
+  function endTurn(sid) {
+    activeTokenBySid.delete(sid);
+    for (const [token, target] of turns) if (target.sid === sid) turns.delete(token);
+  }
+
   const disposers = [];
 
   try {
     disposers.push(
       ctx.on('subagent/start', (info) => {
-        if (info?.id) subagentSessions.add(String(info.id));
+        if (!info?.id) return;
+        const sid = String(info.id);
+        endedSubagents.delete(sid);
+        subagentSessions.add(sid);
+        if (typeof info.name === 'string' && info.name.trim()) {
+          sessionTitles.set(sid, info.name.trim().slice(0, 80));
+        }
+        const alreadyActive = activeTokenBySid.has(sid);
+        const token = beginTurn(sid);
+        if (!alreadyActive) {
+          fireObserve({hook_event_name: 'SessionStart', session_id: sid, traygent_turn: token, project_label: sessionTitles.get(sid) || 'Subagent'});
+        }
       })
     );
   } catch {}
   try {
     disposers.push(
       ctx.on('subagent/end', (info) => {
-        if (info?.id) subagentSessions.add(String(info.id));
+        if (!info?.id) return;
+        const sid = String(info.id);
+        endTurn(sid);
+        subagentSessions.delete(sid);
+        if (endedSubagents.has(sid)) return;
+        endedSubagents.add(sid);
+        fireObserve({hook_event_name: 'Stop', session_id: sid, reason: 'NO_TOOL_CALL'});
       })
     );
   } catch {}
@@ -224,7 +353,24 @@ export function apply(ctx, config = {}) {
     ctx.on('session/event', (session, event) => {
       try {
         const sid = getSessionId(session);
-        if (subagentSessions.has(sid)) return;
+        if (subagentSessions.has(sid) || session?.header?.parentSession) {
+          // Only report child lifecycle. Approval and question handlers stay native.
+          if (event?.type === 'turn/start') {
+            endedSubagents.delete(sid);
+            subagentSessions.add(sid);
+            const alreadyActive = activeTokenBySid.has(sid);
+            const token = beginTurn(sid, session);
+            if (!alreadyActive) {
+              fireObserve({hook_event_name: 'SessionStart', session_id: sid, traygent_turn: token, project_label: sessionTitles.get(sid) || 'Subagent'});
+            }
+          } else if (event?.type === 'turn/end') {
+            endTurn(sid);
+            if (endedSubagents.has(sid)) return;
+            endedSubagents.add(sid);
+            fireObserve({hook_event_name: 'Stop', session_id: sid, reason: 'NO_TOOL_CALL'});
+          }
+          return;
+        }
         const type = String(event?.type || '');
         const data = event?.data || {};
 
@@ -259,7 +405,23 @@ export function apply(ctx, config = {}) {
           return;
         }
         if (type === 'turn/start') {
+          turnTokenUsage.delete(sid);
+          if (lastKnownBalance) {
+            turnStartBalances.set(sid, lastKnownBalance);
+          } else {
+            void fetchDeepSeekBalance(1500).then((b) => {
+              if (!b) return;
+              const num = Number.parseFloat(b.balance);
+              if (Number.isFinite(num)) {
+                lastKnownBalance = { currency: b.currency, amount: num };
+                if (!turnStartBalances.has(sid)) {
+                  turnStartBalances.set(sid, lastKnownBalance);
+                }
+              }
+            }).catch(() => {});
+          }
           fireObserve({
+            traygent_turn: beginTurn(sid, session),
             hook_event_name: 'SessionStart',
             session_id: sid,
             cwd: sessionCwds.get(sid),
@@ -267,16 +429,65 @@ export function apply(ctx, config = {}) {
           });
           return;
         }
+        if (type === 'usage' || type === 'turn/usage' || data?.usage) {
+          const u = data?.usage || data;
+          const inp = Number(u?.input_tokens ?? u?.prompt_tokens ?? u?.inputTokens ?? 0);
+          const out = Number(u?.output_tokens ?? u?.completion_tokens ?? u?.outputTokens ?? 0);
+          const tot = Number(u?.total_tokens ?? u?.totalTokens ?? (inp + out));
+          if (tot > 0 || inp > 0 || out > 0) {
+            const prev = turnTokenUsage.get(sid) || { input: 0, output: 0, total: 0 };
+            turnTokenUsage.set(sid, {
+              input: prev.input + (Number.isFinite(inp) ? inp : 0),
+              output: prev.output + (Number.isFinite(out) ? out : 0),
+              total: prev.total + (Number.isFinite(tot) ? tot : 0),
+            });
+          }
+          if (type === 'usage' || type === 'turn/usage') return;
+        }
         if (type === 'turn/end') {
+          endTurn(sid);
           const reason = String(data.reason || data.stopReason || '').toLowerCase();
           const isErr = reason === 'failed' || reason === 'error';
-          fireObserve({
+          const usage = turnTokenUsage.get(sid);
+          turnTokenUsage.delete(sid);
+          const startBal = turnStartBalances.get(sid) || lastKnownBalance;
+          turnStartBalances.delete(sid);
+          const stopPayload = {
             hook_event_name: 'Stop',
             session_id: sid,
             cwd: sessionCwds.get(sid),
             project_label: getProjectLabel(sid, session),
             reason: isErr ? 'ERROR' : 'NO_TOOL_CALL',
-          });
+          };
+          void (async () => {
+            const quota = await fetchDeepSeekBalance(1800).catch(() => undefined);
+            if (quota) {
+              const endNum = Number.parseFloat(quota.balance);
+              if (Number.isFinite(endNum)) {
+                if (startBal && startBal.currency === quota.currency && startBal.amount >= endNum) {
+                  const diff = startBal.amount - endNum;
+                  if (diff >= 0.005) {
+                    quota.turn_cost = diff.toFixed(2);
+                  }
+                }
+                lastKnownBalance = { currency: quota.currency, amount: endNum };
+              }
+              if (usage && usage.total > 0) {
+                quota.turn_input_tokens = Math.round(usage.input);
+                quota.turn_output_tokens = Math.round(usage.output);
+                quota.turn_total_tokens = Math.round(usage.total);
+              }
+              stopPayload.quota = quota;
+            } else if (usage && usage.total > 0) {
+              stopPayload.quota = {
+                kind: 'api_balance',
+                turn_input_tokens: Math.round(usage.input),
+                turn_output_tokens: Math.round(usage.output),
+                turn_total_tokens: Math.round(usage.total),
+              };
+            }
+            fireObserve(stopPayload);
+          })();
         }
       } catch {}
     })
@@ -428,7 +639,7 @@ export function apply(ctx, config = {}) {
       JSON.stringify(
         {
           plugin: name,
-          version: '0.1.0',
+          version: '1.0.2',
           loadedAt: new Date().toISOString(),
           hookExe,
           hookExists: Boolean(hookExe),
@@ -442,6 +653,8 @@ export function apply(ctx, config = {}) {
   } catch {}
 
   ctx.on('dispose', () => {
+    watcher?.close();
+    turns.clear();
     for (const d of disposers) {
       try { if (typeof d === 'function') d(); } catch {}
     }

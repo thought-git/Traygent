@@ -3,7 +3,7 @@
   "kind": "agent-adapter",
   "id": "codex",
   "display_name": "Codex",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "author": "Traygent Official",
   "trust_tier": "official",
   "description": "OpenAI Codex PermissionRequest / PreToolUse / Stop bridge component",
@@ -57,6 +57,7 @@
     ],
     "path_bonus_keywords": ["OpenAI.Codex"],
     "deep_link_template": "codex://threads/{session_id}",
+    "wake_uri": "codex://",
     "appx_family_prefix": "OpenAI.Codex_2p2nqsd0c76g0",
     "appx_relative_exe": "app\\ChatGPT.exe",
     "supports_thread_deeplink": true

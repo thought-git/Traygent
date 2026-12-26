@@ -203,7 +203,10 @@ public sealed partial class QuickFlyoutWindow : Window
         AlertActionOnlyLabel.Text = Loc.T("alert.preset_action_sound");
 
         ApplyComponentsLocalization();
+        ApplyAppearanceLocalization();
     }
+
+    private int _appliedAppearanceRevision = -1;
 
     public void ApplyThemeAndFont()
     {
@@ -217,6 +220,13 @@ public sealed partial class QuickFlyoutWindow : Window
                 _ => ElementTheme.Default
             };
             Win32Shell.SetWindowImmersiveDarkMode(_hwnd, _store.ResolveIsDarkFlyout());
+            _quickLaunchIconCache.Clear();
+        }
+
+        if (_appliedAppearanceRevision != _store.AppearanceRevision)
+        {
+            _appliedAppearanceRevision = _store.AppearanceRevision;
+            ApplyActiveThemePackVisuals();
         }
 
         var fontName = _store.ResolveFontFamilyName();
@@ -227,6 +237,167 @@ public sealed partial class QuickFlyoutWindow : Window
             ThemeHost.FontFamily = font;
             Application.Current.Resources["ContentControlThemeFontFamily"] = font;
         }
+    }
+
+    private void ApplyActiveThemePackVisuals()
+    {
+        string? flyoutBgHex = null;
+        string? textPrimaryHex = null;
+        string? textSecondaryHex = null;
+        string? imgFullPath = null;
+        double imgOpacity = 0.25;
+        string imgStretch = "UniformToFill";
+        double imgScale = 1.0;
+        double imgOffsetX = 0.0;
+        double imgOffsetY = 0.0;
+
+        var themeComp = ComponentRegistry.GetTheme(_store.ActiveThemePackId);
+        if (themeComp is not null && File.Exists(themeComp.ThemeFilePath))
+        {
+            try
+            {
+                using var fs = new FileStream(themeComp.ThemeFilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var doc = System.Text.Json.JsonDocument.Parse(fs);
+                var root = doc.RootElement;
+                if (root.TryGetProperty("flyout_background", out var bgProp) && bgProp.ValueKind == System.Text.Json.JsonValueKind.String)
+                    flyoutBgHex = bgProp.GetString();
+                if (root.TryGetProperty("text_primary", out var tpProp) && tpProp.ValueKind == System.Text.Json.JsonValueKind.String)
+                    textPrimaryHex = tpProp.GetString();
+                if (root.TryGetProperty("text_secondary", out var tsProp) && tsProp.ValueKind == System.Text.Json.JsonValueKind.String)
+                    textSecondaryHex = tsProp.GetString();
+                if (root.TryGetProperty("background_image", out var imgProp) && imgProp.ValueKind == System.Text.Json.JsonValueKind.String)
+                {
+                    var rel = imgProp.GetString()?.Trim();
+                    if (!string.IsNullOrWhiteSpace(rel) && !rel.Contains(".."))
+                    {
+                        var full = Path.GetFullPath(Path.Combine(themeComp.RootDir, rel));
+                        var rootDir = Path.GetFullPath(themeComp.RootDir);
+                        if (full.StartsWith(rootDir, StringComparison.OrdinalIgnoreCase) && File.Exists(full))
+                            imgFullPath = full;
+                    }
+                }
+                if (root.TryGetProperty("background_image_opacity", out var opProp) && opProp.ValueKind == System.Text.Json.JsonValueKind.Number)
+                    imgOpacity = Math.Clamp(opProp.GetDouble(), 0.0, 1.0);
+                if (root.TryGetProperty("background_image_stretch", out var stProp) && stProp.ValueKind == System.Text.Json.JsonValueKind.String)
+                    imgStretch = stProp.GetString() ?? "UniformToFill";
+                if (root.TryGetProperty("background_image_scale", out var scProp) && scProp.ValueKind == System.Text.Json.JsonValueKind.Number)
+                    imgScale = Math.Clamp(scProp.GetDouble(), 1.0, 3.0);
+                if (root.TryGetProperty("background_image_offset_x", out var oxProp) && oxProp.ValueKind == System.Text.Json.JsonValueKind.Number)
+                    imgOffsetX = Math.Clamp(oxProp.GetDouble(), -1.0, 1.0);
+                if (root.TryGetProperty("background_image_offset_y", out var oyProp) && oyProp.ValueKind == System.Text.Json.JsonValueKind.Number)
+                    imgOffsetY = Math.Clamp(oyProp.GetDouble(), -1.0, 1.0);
+            }
+            catch { }
+        }
+        else
+        {
+            var custom = _store.CustomAppearance;
+            flyoutBgHex = custom.FlyoutBackground;
+            textPrimaryHex = custom.TextPrimaryColor;
+            textSecondaryHex = custom.TextSecondaryColor;
+            if (!string.IsNullOrWhiteSpace(custom.BackgroundImagePath) && File.Exists(custom.BackgroundImagePath))
+                imgFullPath = custom.BackgroundImagePath;
+            imgOpacity = Math.Clamp(custom.BackgroundImageOpacity, 0.0, 1.0);
+            imgStretch = custom.BackgroundImageStretch;
+            imgScale = Math.Clamp(custom.BackgroundImageScale, 1.0, 3.0);
+            imgOffsetX = Math.Clamp(custom.BackgroundImageOffsetX, -1.0, 1.0);
+            imgOffsetY = Math.Clamp(custom.BackgroundImageOffsetY, -1.0, 1.0);
+        }
+
+        var bgColor = ParseThemeHexColor(flyoutBgHex);
+        RootGrid.Background = bgColor.HasValue ? new SolidColorBrush(bgColor.Value) : null;
+
+        // Apply custom font colors for readability over any custom background.
+        var tpColor = ParseThemeHexColor(textPrimaryHex);
+        if (tpColor.HasValue)
+        {
+            var brush = new SolidColorBrush(tpColor.Value);
+            ThemeHost.Foreground = brush;
+            ThemeHost.Resources["TextFillColorPrimaryBrush"] = brush;
+        }
+        else
+        {
+            ThemeHost.ClearValue(Control.ForegroundProperty);
+            ThemeHost.Resources.Remove("TextFillColorPrimaryBrush");
+        }
+
+        var tsColor = ParseThemeHexColor(textSecondaryHex);
+        if (tsColor.HasValue)
+        {
+            var brush = new SolidColorBrush(tsColor.Value);
+            ThemeHost.Resources["TextFillColorSecondaryBrush"] = brush;
+            ThemeHost.Resources["TextFillColorTertiaryBrush"] = new SolidColorBrush(
+                Windows.UI.Color.FromArgb((byte)(tsColor.Value.A * 0.8), tsColor.Value.R, tsColor.Value.G, tsColor.Value.B));
+        }
+        else
+        {
+            ThemeHost.Resources.Remove("TextFillColorSecondaryBrush");
+            ThemeHost.Resources.Remove("TextFillColorTertiaryBrush");
+        }
+
+        ThemeBgImage.Source = null;
+        ThemeBgImage.Visibility = Visibility.Collapsed;
+        if (!string.IsNullOrWhiteSpace(imgFullPath) && File.Exists(imgFullPath))
+        {
+            try
+            {
+                using var imgFs = new FileStream(imgFullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                if (imgFs.Length > 0 && imgFs.Length <= 8 * 1024 * 1024)
+                {
+                    var ms = new MemoryStream((int)imgFs.Length);
+                    imgFs.CopyTo(ms);
+                    ms.Position = 0;
+                    var bmp = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage();
+                    bmp.SetSource(ms.AsRandomAccessStream());
+                    ThemeBgImage.Source = bmp;
+                    ThemeBgImage.Opacity = imgOpacity;
+                    ThemeBgImage.Stretch = imgStretch switch
+                    {
+                        "Uniform" => Stretch.Uniform,
+                        "Fill" => Stretch.Fill,
+                        _ => Stretch.UniformToFill
+                    };
+                    ThemeBgTransform.ScaleX = imgScale;
+                    ThemeBgTransform.ScaleY = imgScale;
+                    var rw = RootGrid.ActualWidth > 10 ? RootGrid.ActualWidth : 410;
+                    var rh = RootGrid.ActualHeight > 10 ? RootGrid.ActualHeight : 560;
+                    ThemeBgTransform.TranslateX = imgOffsetX * rw * 0.5;
+                    ThemeBgTransform.TranslateY = imgOffsetY * rh * 0.5;
+                    ThemeBgImage.Visibility = Visibility.Visible;
+                }
+            }
+            catch
+            {
+                ThemeBgImage.Source = null;
+                ThemeBgImage.Visibility = Visibility.Collapsed;
+            }
+        }
+    }
+
+    private static Windows.UI.Color? ParseThemeHexColor(string? hex)
+    {
+        if (string.IsNullOrWhiteSpace(hex)) return null;
+        var s = hex.Trim().TrimStart('#');
+        try
+        {
+            if (s.Length == 6)
+            {
+                return Windows.UI.Color.FromArgb(255,
+                    Convert.ToByte(s[0..2], 16),
+                    Convert.ToByte(s[2..4], 16),
+                    Convert.ToByte(s[4..6], 16));
+            }
+            if (s.Length == 8)
+            {
+                return Windows.UI.Color.FromArgb(
+                    Convert.ToByte(s[0..2], 16),
+                    Convert.ToByte(s[2..4], 16),
+                    Convert.ToByte(s[4..6], 16),
+                    Convert.ToByte(s[6..8], 16));
+            }
+        }
+        catch { }
+        return null;
     }
 
     private void ShowToast(string message)
@@ -576,6 +747,8 @@ public sealed partial class QuickFlyoutWindow : Window
             ? Windows.UI.Color.FromArgb(32, 81, 213, 148)
             : Windows.UI.Color.FromArgb(36, 255, 160, 67));
 
+        RenderQuickLaunchBar();
+
         var approvals = _store.Approvals;
         var sessions = _store.Sessions;
         var waitingSessions = sessions.Where(s => s.State == "waiting" && s.PendingCount == 0).ToList();
@@ -807,6 +980,152 @@ public sealed partial class QuickFlyoutWindow : Window
             Padding = new Thickness(12, 11, 12, 11),
             Child = grid
         };
+    }
+
+    private readonly Dictionary<string, Microsoft.UI.Xaml.Media.Imaging.BitmapImage?> _quickLaunchIconCache =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    public void QuickLaunchAgentFromExternal(string agentKey)
+    {
+        _ = LaunchOrFocusAgentAsync(agentKey, fromExternal: true);
+    }
+
+    private Microsoft.UI.Xaml.Media.Imaging.BitmapImage? TryLoadQuickLaunchIcon(string agentKey, bool isDark)
+    {
+        var customExe = _store.GetCustomLaunchPath(agentKey) ?? string.Empty;
+        var cacheKey = $"{agentKey}|{(isDark ? "dark" : "light")}|{customExe}";
+        if (_quickLaunchIconCache.TryGetValue(cacheKey, out var cached))
+        {
+            return cached;
+        }
+
+        Microsoft.UI.Xaml.Media.Imaging.BitmapImage? result = null;
+        try
+        {
+            var bytes = Win32Shell.TryLoadHostAppIconBytes(agentKey, isDark, customExe);
+            if (bytes is { Length: > 0 })
+            {
+                var ms = new MemoryStream(bytes);
+                var bmp = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage
+                {
+                    DecodePixelWidth = 36,
+                    DecodePixelHeight = 36
+                };
+                bmp.SetSource(ms.AsRandomAccessStream());
+                result = bmp;
+            }
+        }
+        catch
+        {
+            result = null;
+        }
+
+        _quickLaunchIconCache[cacheKey] = result;
+        return result;
+    }
+
+    private void RenderQuickLaunchBar()
+    {
+        QuickLaunchPanel.Children.Clear();
+        var agents = _store.AgentOrder;
+        if (agents.Count == 0)
+        {
+            QuickLaunchBar.Visibility = Visibility.Collapsed;
+            return;
+        }
+        QuickLaunchBar.Visibility = Visibility.Visible;
+        var subtleStyle = Application.Current.Resources.TryGetValue("SubtleIconButtonStyle", out var stObj) ? stObj as Style : null;
+        var isDark = ThemeHost.ActualTheme == ElementTheme.Dark;
+
+        foreach (var (key, name) in agents)
+        {
+            var color = AgentBrandColor(key);
+            var hasActiveSession = _store.Sessions.Any(s => string.Equals(s.Agent, key, StringComparison.OrdinalIgnoreCase));
+            var iconBmp = TryLoadQuickLaunchIcon(key, isDark);
+
+            var cell = new Grid { Width = 32, Height = 32 };
+            if (iconBmp is not null)
+            {
+                cell.Children.Add(new Image
+                {
+                    Source = iconBmp,
+                    Width = 18,
+                    Height = 18,
+                    Stretch = Stretch.Uniform,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+            }
+            else
+            {
+                var initial = string.IsNullOrWhiteSpace(name) ? "?" : name.Trim()[..1].ToUpperInvariant();
+                cell.Children.Add(new Border
+                {
+                    Width = 20,
+                    Height = 20,
+                    CornerRadius = new CornerRadius(6),
+                    Background = new SolidColorBrush(Windows.UI.Color.FromArgb(42, color.R, color.G, color.B)),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Child = new TextBlock
+                    {
+                        Text = initial,
+                        FontSize = 11,
+                        FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                        Foreground = new SolidColorBrush(color),
+                        TextLineBounds = TextLineBounds.Tight,
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center
+                    }
+                });
+            }
+
+            cell.Children.Add(new Microsoft.UI.Xaml.Shapes.Ellipse
+            {
+                Width = 6,
+                Height = 6,
+                Fill = new SolidColorBrush(hasActiveSession
+                    ? Windows.UI.Color.FromArgb(255, 81, 213, 148)
+                    : Windows.UI.Color.FromArgb(120, color.R, color.G, color.B)),
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Bottom,
+                Margin = new Thickness(0, 0, 3, 3)
+            });
+
+            var btn = new Button
+            {
+                Style = subtleStyle,
+                Width = 34,
+                Height = 34,
+                Padding = new Thickness(0),
+                CornerRadius = new CornerRadius(9),
+                BorderThickness = new Thickness(1),
+                BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
+                Background = (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"],
+                Content = cell
+            };
+            ToolTipService.SetToolTip(btn, Loc.F("launch.pill_tooltip", name));
+            var capturedKey = key;
+            btn.Click += async (_, _) => await LaunchOrFocusAgentAsync(capturedKey, fromExternal: false);
+            QuickLaunchPanel.Children.Add(btn);
+        }
+    }
+
+    private async Task LaunchOrFocusAgentAsync(string agentKey, bool fromExternal)
+    {
+        var customPath = _store.GetCustomLaunchPath(agentKey);
+        var (ok, _, msg) = await Task.Run(() => Win32Shell.LaunchOrFocusAgent(agentKey, customPath));
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_store.FlyoutVisible || !ok)
+            {
+                ShowToast(msg);
+            }
+            if (ok && !fromExternal && _store.FlyoutVisible)
+            {
+                RefreshUi();
+            }
+        });
     }
 
     private static TextBlock BuildCenteredTabLabel(string text)
@@ -1437,9 +1756,147 @@ public sealed partial class QuickFlyoutWindow : Window
 
         var cardBody = new StackPanel { Spacing = 7 };
         cardBody.Children.Add(grid);
+        var quotaRow = BuildQuotaRow(s.Quota);
+        if (quotaRow is not null)
+        {
+            cardBody.Children.Add(quotaRow);
+        }
         cardBody.Children.Add(BuildSessionAutoApproveRow(s.Agent, s.SessionId));
 
         return WrapFluentCard(cardBody, (isErr || isWaiting) ? statusColor : null);
+    }
+
+    private static string FormatCompactTokens(ulong tokens)
+    {
+        if (tokens >= 1_000_000) return $"{tokens / 1_000_000.0:0.#}M";
+        if (tokens >= 1_000) return $"{tokens / 1_000.0:0.#}k";
+        return tokens.ToString();
+    }
+
+    private static string FormatCurrencyAmount(string? currency, string amount)
+    {
+        var cur = (currency ?? "").Trim().ToUpperInvariant();
+        return cur switch
+        {
+            "CNY" or "RMB" => $"¥{amount}",
+            "USD" => $"${amount}",
+            "EUR" => $"€{amount}",
+            "" => amount,
+            _ => $"{cur} {amount}"
+        };
+    }
+
+    private static UIElement? BuildQuotaRow(QuotaSnapshotDto? q)
+    {
+        if (q is null) return null;
+
+        var parts = new List<string>();
+        var tooltipLines = new List<string>();
+        int? lowestPct = null;
+
+        // 1. Per-turn consumption (cost and/or tokens)
+        var hasTurnCost = !string.IsNullOrWhiteSpace(q.TurnCost);
+        var hasTurnTokens = q.TurnTotalTokens is > 0;
+        if (hasTurnCost && hasTurnTokens)
+        {
+            parts.Add(Loc.F("quota.turn_cost_tokens",
+                FormatCurrencyAmount(q.Currency, q.TurnCost!),
+                FormatCompactTokens(q.TurnTotalTokens!.Value)));
+        }
+        else if (hasTurnCost)
+        {
+            parts.Add(Loc.F("quota.turn_cost", FormatCurrencyAmount(q.Currency, q.TurnCost!)));
+        }
+        else if (hasTurnTokens)
+        {
+            parts.Add(Loc.F("quota.turn_tokens", FormatCompactTokens(q.TurnTotalTokens!.Value)));
+        }
+
+        if (q.TurnInputTokens.HasValue || q.TurnOutputTokens.HasValue)
+        {
+            tooltipLines.Add(Loc.F("quota.turn_io_detail",
+                FormatCompactTokens(q.TurnInputTokens ?? 0),
+                FormatCompactTokens(q.TurnOutputTokens ?? 0)));
+        }
+
+        // 2. Remaining quota (subscription 5h/weekly or API balance)
+        if (string.Equals(q.Kind, "subscription", StringComparison.OrdinalIgnoreCase))
+        {
+            if (q.FiveHourRemainingPct.HasValue)
+            {
+                var p = Math.Clamp(q.FiveHourRemainingPct.Value, 0, 100);
+                lowestPct = lowestPct.HasValue ? Math.Min(lowestPct.Value, p) : p;
+                parts.Add(Loc.F("quota.five_hour", p));
+                if (q.FiveHourResetsAt is > 0)
+                {
+                    var local = DateTimeOffset.FromUnixTimeSeconds((long)q.FiveHourResetsAt.Value).ToLocalTime();
+                    tooltipLines.Add(Loc.F("quota.five_hour_reset", local.ToString("MM-dd HH:mm")));
+                }
+            }
+            if (q.WeeklyRemainingPct.HasValue)
+            {
+                var p = Math.Clamp(q.WeeklyRemainingPct.Value, 0, 100);
+                lowestPct = lowestPct.HasValue ? Math.Min(lowestPct.Value, p) : p;
+                parts.Add(Loc.F("quota.weekly", p));
+                if (q.WeeklyResetsAt is > 0)
+                {
+                    var local = DateTimeOffset.FromUnixTimeSeconds((long)q.WeeklyResetsAt.Value).ToLocalTime();
+                    tooltipLines.Add(Loc.F("quota.weekly_reset", local.ToString("MM-dd HH:mm")));
+                }
+            }
+        }
+        else if (string.Equals(q.Kind, "api_balance", StringComparison.OrdinalIgnoreCase)
+            && !string.IsNullOrWhiteSpace(q.Balance))
+        {
+            parts.Add(Loc.F("quota.balance", FormatCurrencyAmount(q.Currency, q.Balance!)));
+        }
+
+        if (parts.Count == 0) return null;
+
+        var accent = lowestPct switch
+        {
+            < 10 => Windows.UI.Color.FromArgb(255, 232, 90, 99),
+            < 30 => Windows.UI.Color.FromArgb(255, 246, 187, 82),
+            _ => Windows.UI.Color.FromArgb(255, 81, 213, 148)
+        };
+
+        var row = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        row.Children.Add(new FontIcon
+        {
+            Glyph = "\uE9D9",
+            FontSize = 11,
+            Foreground = new SolidColorBrush(accent),
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        row.Children.Add(new TextBlock
+        {
+            Text = string.Join(" · ", parts),
+            FontSize = 11,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            TextLineBounds = TextLineBounds.Tight,
+            VerticalAlignment = VerticalAlignment.Center,
+            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+        });
+
+        var box = new Border
+        {
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(8, 4, 8, 4),
+            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(18, accent.R, accent.G, accent.B)),
+            BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(55, accent.R, accent.G, accent.B)),
+            BorderThickness = new Thickness(1),
+            Child = row
+        };
+        if (tooltipLines.Count > 0)
+        {
+            ToolTipService.SetToolTip(box, string.Join("\n", tooltipLines));
+        }
+        return box;
     }
 
     private UIElement BuildSessionAutoApproveRow(string agent, string sessionId)
@@ -1700,6 +2157,8 @@ public sealed partial class QuickFlyoutWindow : Window
         SettingsView.Visibility = Visibility.Collapsed;
         AlertSettingsView.Visibility = Visibility.Collapsed;
         ComponentsView.Visibility = Visibility.Collapsed;
+        AppearanceView.Visibility = Visibility.Collapsed;
+        ColorPickerView.Visibility = Visibility.Collapsed;
         NoticeView.Visibility = Visibility.Collapsed;
         ReviewView.Visibility = Visibility.Visible;
     }
@@ -1875,6 +2334,8 @@ public sealed partial class QuickFlyoutWindow : Window
         SettingsView.Visibility = Visibility.Collapsed;
         AlertSettingsView.Visibility = Visibility.Collapsed;
         ComponentsView.Visibility = Visibility.Collapsed;
+        AppearanceView.Visibility = Visibility.Collapsed;
+        ColorPickerView.Visibility = Visibility.Collapsed;
         NoticeView.Visibility = Visibility.Collapsed;
         HistoryView.Visibility = Visibility.Visible;
         HistoryScrollViewer.ChangeView(null, 0, null, disableAnimation: true);
@@ -2072,6 +2533,8 @@ public sealed partial class QuickFlyoutWindow : Window
         SettingsView.Visibility = Visibility.Collapsed;
         AlertSettingsView.Visibility = Visibility.Collapsed;
         ComponentsView.Visibility = Visibility.Collapsed;
+        AppearanceView.Visibility = Visibility.Collapsed;
+        ColorPickerView.Visibility = Visibility.Collapsed;
         NoticeView.Visibility = Visibility.Collapsed;
         MainView.Visibility = Visibility.Visible;
         if (_store.FlyoutVisible && _store.HasUnreadResults())
@@ -2089,6 +2552,8 @@ public sealed partial class QuickFlyoutWindow : Window
         HistoryView.Visibility = Visibility.Collapsed;
         AlertSettingsView.Visibility = Visibility.Collapsed;
         ComponentsView.Visibility = Visibility.Collapsed;
+        AppearanceView.Visibility = Visibility.Collapsed;
+        ColorPickerView.Visibility = Visibility.Collapsed;
         NoticeView.Visibility = Visibility.Collapsed;
         SettingsView.Visibility = Visibility.Visible;
         RefreshSettingsView();
@@ -2104,6 +2569,8 @@ public sealed partial class QuickFlyoutWindow : Window
         HistoryView.Visibility = Visibility.Collapsed;
         SettingsView.Visibility = Visibility.Collapsed;
         ComponentsView.Visibility = Visibility.Collapsed;
+        AppearanceView.Visibility = Visibility.Collapsed;
+        ColorPickerView.Visibility = Visibility.Collapsed;
         NoticeView.Visibility = Visibility.Collapsed;
         AlertSettingsView.Visibility = Visibility.Visible;
         RefreshAlertSettingsView();
@@ -2773,6 +3240,8 @@ public sealed partial class QuickFlyoutWindow : Window
         SettingsView.Visibility = Visibility.Collapsed;
         AlertSettingsView.Visibility = Visibility.Collapsed;
         ComponentsView.Visibility = Visibility.Collapsed;
+        AppearanceView.Visibility = Visibility.Collapsed;
+        ColorPickerView.Visibility = Visibility.Collapsed;
         NoticeView.Visibility = Visibility.Visible;
         NoticeBackBtn.Visibility = fromSettings ? Visibility.Visible : Visibility.Collapsed;
         NoticeAcceptBtn.Visibility = fromSettings ? Visibility.Collapsed : Visibility.Visible;

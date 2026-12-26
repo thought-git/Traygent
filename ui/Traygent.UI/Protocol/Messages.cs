@@ -115,6 +115,45 @@ public sealed class ApprovalViewDto
     public ulong RemainingMs { get; set; }
 }
 
+public sealed class QuotaSnapshotDto
+{
+    [JsonPropertyName("kind")]
+    public string Kind { get; set; } = string.Empty;
+
+    [JsonPropertyName("five_hour_remaining_pct")]
+    public int? FiveHourRemainingPct { get; set; }
+
+    [JsonPropertyName("five_hour_resets_at")]
+    public ulong? FiveHourResetsAt { get; set; }
+
+    [JsonPropertyName("weekly_remaining_pct")]
+    public int? WeeklyRemainingPct { get; set; }
+
+    [JsonPropertyName("weekly_resets_at")]
+    public ulong? WeeklyResetsAt { get; set; }
+
+    [JsonPropertyName("currency")]
+    public string? Currency { get; set; }
+
+    [JsonPropertyName("balance")]
+    public string? Balance { get; set; }
+
+    [JsonPropertyName("plan_type")]
+    public string? PlanType { get; set; }
+
+    [JsonPropertyName("turn_input_tokens")]
+    public ulong? TurnInputTokens { get; set; }
+
+    [JsonPropertyName("turn_output_tokens")]
+    public ulong? TurnOutputTokens { get; set; }
+
+    [JsonPropertyName("turn_total_tokens")]
+    public ulong? TurnTotalTokens { get; set; }
+
+    [JsonPropertyName("turn_cost")]
+    public string? TurnCost { get; set; }
+}
+
 public sealed class SessionViewDto
 {
     [JsonPropertyName("agent")]
@@ -140,6 +179,9 @@ public sealed class SessionViewDto
 
     [JsonPropertyName("last_activity_summary")]
     public string? LastActivitySummary { get; set; }
+
+    [JsonPropertyName("quota")]
+    public QuotaSnapshotDto? Quota { get; set; }
 
     [JsonPropertyName("updated_tick_ms")]
     public ulong UpdatedTickMs { get; set; }

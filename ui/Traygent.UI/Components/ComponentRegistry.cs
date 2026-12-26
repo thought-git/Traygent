@@ -81,6 +81,20 @@ public sealed class LocaleSpecDto
     [JsonPropertyName("strings_file")] public string StringsFile { get; set; } = "strings.json";
 }
 
+public sealed class ThemeSpecDto
+{
+    [JsonPropertyName("theme_file")] public string ThemeFile { get; set; } = "theme.json";
+    [JsonPropertyName("base_mode")] public string? BaseMode { get; set; }
+    [JsonPropertyName("preview_accent")] public string? PreviewAccent { get; set; }
+}
+
+public sealed class ExtensionSpecDto
+{
+    [JsonPropertyName("capabilities")] public List<string>? Capabilities { get; set; }
+    [JsonPropertyName("entry")] public string? Entry { get; set; }
+    [JsonPropertyName("config_file")] public string? ConfigFile { get; set; }
+}
+
 public sealed class ComponentManifestDto
 {
     [JsonPropertyName("schema_version")] public int SchemaVersion { get; set; } = 1;
@@ -101,7 +115,30 @@ public sealed class ComponentManifestDto
     [JsonPropertyName("window_match")] public WindowMatchDto? WindowMatch { get; set; }
     [JsonPropertyName("bridge")] public BridgeDto? Bridge { get; set; }
     [JsonPropertyName("locale")] public LocaleSpecDto? Locale { get; set; }
+    [JsonPropertyName("theme")] public ThemeSpecDto? Theme { get; set; }
+    [JsonPropertyName("extension")] public ExtensionSpecDto? Extension { get; set; }
 }
+
+public sealed record InstalledThemeComponent(
+    string Id,
+    string DisplayName,
+    string Version,
+    string Author,
+    string TrustTier,
+    string RootDir,
+    string ThemeFilePath,
+    string? BaseMode,
+    Color AccentColor);
+
+public sealed record InstalledExtensionComponent(
+    string Id,
+    string DisplayName,
+    string Version,
+    string Author,
+    string TrustTier,
+    string RootDir,
+    IReadOnlyList<string> Capabilities,
+    string? Entry);
 
 public sealed record InstalledAgentComponent(
     string Id,
@@ -139,6 +176,9 @@ public static class ComponentRegistry
     private static Dictionary<string, InstalledAgentComponent> _agentMap = new(StringComparer.OrdinalIgnoreCase);
     private static List<InstalledLocaleComponent> _locales = [];
     private static Dictionary<string, InstalledLocaleComponent> _localeMap = new(StringComparer.OrdinalIgnoreCase);
+    private static List<InstalledThemeComponent> _themes = [];
+    private static Dictionary<string, InstalledThemeComponent> _themeMap = new(StringComparer.OrdinalIgnoreCase);
+    private static List<InstalledExtensionComponent> _extensions = [];
     private static bool _loaded;
 
     public static event Action? Changed;
@@ -172,6 +212,8 @@ public static class ComponentRegistry
     public static string ComponentsRoot => Path.Combine(ResolveDataRoot(), "components");
     public static string AgentComponentsRoot => Path.Combine(ComponentsRoot, "agent-adapter");
     public static string LocaleComponentsRoot => Path.Combine(ComponentsRoot, "locale-pack");
+    public static string ThemeComponentsRoot => Path.Combine(ComponentsRoot, "theme-pack");
+    public static string ExtensionComponentsRoot => Path.Combine(ComponentsRoot, "extension-pack");
 
     public static IReadOnlyList<InstalledAgentComponent> Agents
     {
@@ -181,6 +223,26 @@ public static class ComponentRegistry
     public static IReadOnlyList<InstalledLocaleComponent> ExternalLocales
     {
         get { EnsureLoaded(); lock (_lock) { return _locales; } }
+    }
+
+    public static IReadOnlyList<InstalledThemeComponent> Themes
+    {
+        get { EnsureLoaded(); lock (_lock) { return _themes; } }
+    }
+
+    public static IReadOnlyList<InstalledExtensionComponent> Extensions
+    {
+        get { EnsureLoaded(); lock (_lock) { return _extensions; } }
+    }
+
+    public static InstalledThemeComponent? GetTheme(string? id)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return null;
+        EnsureLoaded();
+        lock (_lock)
+        {
+            return _themeMap.TryGetValue(id, out var t) ? t : null;
+        }
     }
 
     public static InstalledAgentComponent? GetAgent(string id)
@@ -251,15 +313,85 @@ public static class ComponentRegistry
     {
         var agents = LoadAgents();
         var locales = LoadLocales();
+        var themes = LoadThemes();
+        var extensions = LoadExtensions();
         lock (_lock)
         {
             _agents = agents;
             _agentMap = agents.ToDictionary(a => a.Id, StringComparer.OrdinalIgnoreCase);
             _locales = locales;
             _localeMap = locales.ToDictionary(l => l.Code, StringComparer.OrdinalIgnoreCase);
+            _themes = themes;
+            _themeMap = themes.ToDictionary(t => t.Id, StringComparer.OrdinalIgnoreCase);
+            _extensions = extensions;
             _loaded = true;
         }
         Changed?.Invoke();
+    }
+
+    private static List<InstalledThemeComponent> LoadThemes()
+    {
+        var list = new List<InstalledThemeComponent>();
+        if (!Directory.Exists(ThemeComponentsRoot)) return list;
+        foreach (var compDir in Directory.EnumerateDirectories(ThemeComponentsRoot))
+        {
+            try
+            {
+                var versionDir = ResolveActiveVersionDir(compDir, out var ptr);
+                if (versionDir is null || (ptr is not null && !ptr.Enabled)) continue;
+                var manifestPath = Path.Combine(versionDir, "manifest.json");
+                if (!File.Exists(manifestPath)) continue;
+                var manifest = JsonSerializer.Deserialize<ComponentManifestDto>(File.ReadAllText(manifestPath), JsonOpts);
+                if (manifest is null || !string.Equals(manifest.Kind, "theme-pack", StringComparison.OrdinalIgnoreCase)) continue;
+                var themeFile = manifest.Theme?.ThemeFile ?? "theme.json";
+                var themePath = Path.Combine(versionDir, themeFile);
+                if (!File.Exists(themePath)) continue;
+                var accent = TryParseHexColor(manifest.Theme?.PreviewAccent ?? manifest.AccentColor) ?? ComputeFallbackColor(manifest.Id);
+                var trust = !string.IsNullOrWhiteSpace(ptr?.TrustTier) ? ptr!.TrustTier : manifest.TrustTier;
+                list.Add(new InstalledThemeComponent(
+                    manifest.Id,
+                    string.IsNullOrWhiteSpace(manifest.DisplayName) ? manifest.Id : manifest.DisplayName,
+                    manifest.Version,
+                    manifest.Author,
+                    trust,
+                    versionDir,
+                    themePath,
+                    manifest.Theme?.BaseMode,
+                    accent));
+            }
+            catch { }
+        }
+        return list.OrderBy(t => t.DisplayName, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    private static List<InstalledExtensionComponent> LoadExtensions()
+    {
+        var list = new List<InstalledExtensionComponent>();
+        if (!Directory.Exists(ExtensionComponentsRoot)) return list;
+        foreach (var compDir in Directory.EnumerateDirectories(ExtensionComponentsRoot))
+        {
+            try
+            {
+                var versionDir = ResolveActiveVersionDir(compDir, out var ptr);
+                if (versionDir is null || (ptr is not null && !ptr.Enabled)) continue;
+                var manifestPath = Path.Combine(versionDir, "manifest.json");
+                if (!File.Exists(manifestPath)) continue;
+                var manifest = JsonSerializer.Deserialize<ComponentManifestDto>(File.ReadAllText(manifestPath), JsonOpts);
+                if (manifest is null || !string.Equals(manifest.Kind, "extension-pack", StringComparison.OrdinalIgnoreCase)) continue;
+                var trust = !string.IsNullOrWhiteSpace(ptr?.TrustTier) ? ptr!.TrustTier : manifest.TrustTier;
+                list.Add(new InstalledExtensionComponent(
+                    manifest.Id,
+                    string.IsNullOrWhiteSpace(manifest.DisplayName) ? manifest.Id : manifest.DisplayName,
+                    manifest.Version,
+                    manifest.Author,
+                    trust,
+                    versionDir,
+                    (manifest.Extension?.Capabilities ?? []).ToList(),
+                    manifest.Extension?.Entry));
+            }
+            catch { }
+        }
+        return list.OrderBy(e => e.DisplayName, StringComparer.OrdinalIgnoreCase).ToList();
     }
 
     private static void EnsureLoaded()

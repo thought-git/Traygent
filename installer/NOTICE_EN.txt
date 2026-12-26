@@ -5,9 +5,9 @@ Traygent — Pre-Install Guide, Known Limitations, Security & Disclaimer
 Thank you for installing Traygent! Please read the following before continuing:
 
 1. QUICK START & BUILDING YOUR OWN COMPONENTS
-- After launch, Traygent docks a status capsule on the left side of the Windows 11 taskbar.
+- Taskbar Capsule & Quick Cold-Launch: Traygent docks a status capsule on the left of the Windows 11 taskbar (drag icons on the capsule to reorder). Click the capsule to open the flyout; click any agent pill in the flyout's top quick-launch bar—or Ctrl + Left-Click its capsule icon—to cold-launch (if stopped) or focus (if running).
 - First launch follows your Windows UI language and automatically falls back to English for non-Chinese/English systems. You can switch languages or import community locale packs in Settings at any time.
-- Core and agent bridges are decoupled: open the flyout -> Settings -> Components & Updates to install or update agent adapters (Antigravity, Codex, DeepSeek Harness, etc.).
+- Core and agent bridges are decoupled: open the flyout -> Settings -> Components & Updates to install or update agent adapters (Antigravity, Codex, DeepSeek Harness, etc.). If auto-discovery cannot find an agent's executable, click "Locate App" on its component card to set a custom .exe path.
 - Build your own `.tgcomp` packages: see `COMPONENT_SDK.md` bundled in the installation directory (or `docs/COMPONENT_SDK.md` in the repository) for full instructions on creating:
   * Language Packs (`locale-pack`): `manifest.json` + translated `strings.json`
   * Agent Adapters (`agent-adapter`): `manifest.json` + icon + Protocol v1 hook adapter/plugin

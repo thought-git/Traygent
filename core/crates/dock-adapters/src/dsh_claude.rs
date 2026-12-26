@@ -95,7 +95,8 @@ impl AgentAdapter for DshClaudeAdapter {
             adapter: AdapterKind::DshClaudeV1,
             event_kind,
             session_id,
-            turn_id: None,
+            turn_id: obj.get("traygent_turn").and_then(Value::as_str)
+                .and_then(|t| Uuid::parse_str(t).ok()).map(|id| id.to_string()),
             native_call_id: obj
                 .get("tool_use_id")
                 .and_then(Value::as_str)
@@ -109,6 +110,9 @@ impl AgentAdapter for DshClaudeAdapter {
                 .and_then(Value::as_str)
                 .map(ToString::to_string),
             fully_idle: None,
+            quota: obj
+                .get("quota")
+                .and_then(|q| serde_json::from_value(q.clone()).ok()),
             capabilities,
         })
     }

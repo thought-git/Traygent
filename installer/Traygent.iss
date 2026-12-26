@@ -1,8 +1,8 @@
 ; Traygent Windows 11 Installer (Inno Setup 6+)
-; Build via: iscc /DAppVersion=1.0.1 /DSourceDir="..\dist\staging\core" /DOutputDir="..\dist" installer\Traygent.iss
+; Build via: iscc /DAppVersion=1.0.2 /DSourceDir="..\dist\staging\core" /DOutputDir="..\dist" installer\Traygent.iss
 
 #ifndef AppVersion
-  #define AppVersion "1.0.1"
+  #define AppVersion "1.0.2"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\dist\staging\core"
@@ -17,11 +17,10 @@ AppName=Traygent
 AppVersion={#AppVersion}
 AppPublisher=Traygent Contributors
 AppSupportURL=https://github.com/thought-git/Traygent
-DefaultDirName={autopf}\Traygent
+DefaultDirName={code:GetDefaultInstallDir}
 DefaultGroupName=Traygent
 AllowNoIcons=yes
-PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog
+PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 Compression=lzma2/ultra64
@@ -72,6 +71,51 @@ Filename: "taskkill.exe"; Parameters: "/F /IM Traygent.exe /T"; Flags: runhidden
 Filename: "taskkill.exe"; Parameters: "/F /IM dock-hub.exe /T"; Flags: runhidden; RunOnceId: "KillTraygentHub"
 
 [Code]
+const
+  UninstallSubKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{4B7E2D91-9C4A-4A88-B215-6D3F8A1E7C04}_is1';
+
+function GetDefaultInstallDir(Param: String): String;
+var
+  PrevDir: String;
+begin
+  if RegQueryStringValue(HKLM, UninstallSubKey, 'InstallLocation', PrevDir) and (PrevDir <> '') then
+  begin
+    Result := RemoveBackslashUnlessRoot(PrevDir);
+    exit;
+  end;
+  if RegQueryStringValue(HKCU, UninstallSubKey, 'InstallLocation', PrevDir) and (PrevDir <> '') then
+  begin
+    Result := RemoveBackslashUnlessRoot(PrevDir);
+    exit;
+  end;
+  Result := ExpandConstant('{autopf}\Traygent');
+end;
+
+procedure KillRunningTraygentProcesses();
+var
+  ResultCode: Integer;
+begin
+  Exec('taskkill.exe', '/F /IM Traygent.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('taskkill.exe', '/F /IM dock-hub.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('taskkill.exe', '/F /IM dock-hook.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(600);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  KillRunningTraygentProcesses();
+  Result := '';
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+  begin
+    // Clean up legacy per-user (HKCU) uninstall entry from v1.0.0/v1.0.1 so Apps & Features has no duplicate.
+    RegDeleteKeyIncludingSubkeys(HKCU, UninstallSubKey);
+  end;
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   DataDir: String;

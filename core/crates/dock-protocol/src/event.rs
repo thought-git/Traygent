@@ -36,6 +36,41 @@ pub struct NormalizedTool {
     pub args_valid: bool,
 }
 
+/// Normalized remaining quota / balance reported by an agent adapter on turn completion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuotaKind {
+    Subscription,
+    ApiBalance,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuotaSnapshot {
+    pub kind: QuotaKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub five_hour_remaining_pct: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub five_hour_resets_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weekly_remaining_pct: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weekly_resets_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub currency: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub balance: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_output_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_total_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_cost: Option<String>,
+}
+
 /// Normalized lifecycle event across all supported agents.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NormalizedEvent {
@@ -60,6 +95,8 @@ pub struct NormalizedEvent {
     pub termination_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fully_idle: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota: Option<QuotaSnapshot>,
     #[serde(default)]
     pub capabilities: Capabilities,
 }
@@ -76,6 +113,8 @@ pub enum SessionRunState {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
     pub agent: AgentKind,
     pub session_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -88,5 +127,7 @@ pub struct SessionView {
     pub unread_errors: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_activity_summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota: Option<QuotaSnapshot>,
     pub updated_tick_ms: u64,
 }

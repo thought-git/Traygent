@@ -6,11 +6,39 @@ use serde::{Deserialize, Serialize};
 
 pub const COMPONENT_SCHEMA_VERSION: u16 = 1;
 
+pub const KNOWN_EXTENSION_CAPABILITIES: &[&str] = &[
+    "on_session_start",
+    "on_pre_approval",
+    "on_approval_resolved",
+    "on_turn_complete",
+    "on_turn_error",
+    "post_turn_hook",
+    "quota_provider",
+    "policy_rules",
+    "quick_action",
+    "tray_menu_item",
+];
+
+fn is_safe_relative_path(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.starts_with('/') || trimmed.starts_with('\\') {
+        return false;
+    }
+    if trimmed.len() >= 2 && trimmed.as_bytes()[1] == b':' {
+        return false;
+    }
+    !trimmed
+        .split(['/', '\\'])
+        .any(|seg| seg == "..")
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ComponentKind {
     AgentAdapter,
     LocalePack,
+    ThemePack,
+    ExtensionPack,
 }
 
 impl ComponentKind {
@@ -18,6 +46,8 @@ impl ComponentKind {
         match self {
             ComponentKind::AgentAdapter => "agent-adapter",
             ComponentKind::LocalePack => "locale-pack",
+            ComponentKind::ThemePack => "theme-pack",
+            ComponentKind::ExtensionPack => "extension-pack",
         }
     }
 }
@@ -109,8 +139,27 @@ pub struct LocaleSpec {
     pub strings_file: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ThemeSpec {
+    pub theme_file: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_accent: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ExtensionSpec {
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_file: Option<String>,
+}
+
 /// Unified component manifest shared by both official and community .tgcomp packages
-/// (agent-adapter and locale-pack).
+/// (agent-adapter, locale-pack, theme-pack, and extension-pack).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ComponentManifest {
     #[serde(default = "default_schema_version")]
@@ -145,6 +194,10 @@ pub struct ComponentManifest {
     pub bridge: Option<BridgeSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub locale: Option<LocaleSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme: Option<ThemeSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extension: Option<ExtensionSpec>,
 }
 
 fn default_schema_version() -> u16 {
@@ -192,6 +245,48 @@ impl ComponentManifest {
                     .ok_or_else(|| "locale-pack manifest requires `locale` section".to_string())?;
                 if loc.code.trim().is_empty() || loc.strings_file.trim().is_empty() {
                     return Err("locale.code and locale.strings_file must not be empty".into());
+                }
+                if !is_safe_relative_path(&loc.strings_file) {
+                    return Err(format!("unsafe relative path in locale.strings_file: '{}'", loc.strings_file));
+                }
+            }
+            ComponentKind::ThemePack => {
+                let th = self
+                    .theme
+                    .as_ref()
+                    .ok_or_else(|| "theme-pack manifest requires `theme` section".to_string())?;
+                if th.theme_file.trim().is_empty() {
+                    return Err("theme.theme_file must not be empty".into());
+                }
+                if !is_safe_relative_path(&th.theme_file) {
+                    return Err(format!("unsafe relative path in theme.theme_file: '{}'", th.theme_file));
+                }
+            }
+            ComponentKind::ExtensionPack => {
+                let ext = self.extension.as_ref().ok_or_else(|| {
+                    "extension-pack manifest requires `extension` section".to_string()
+                })?;
+                if ext.capabilities.is_empty() {
+                    return Err("extension.capabilities must declare at least one capability".into());
+                }
+                for cap in &ext.capabilities {
+                    if !KNOWN_EXTENSION_CAPABILITIES.contains(&cap.as_str()) {
+                        return Err(format!(
+                            "unknown extension capability '{}' (allowed: {})",
+                            cap,
+                            KNOWN_EXTENSION_CAPABILITIES.join(", ")
+                        ));
+                    }
+                }
+                if let Some(entry) = &ext.entry {
+                    if !is_safe_relative_path(entry) {
+                        return Err(format!("unsafe relative path in extension.entry: '{entry}'"));
+                    }
+                }
+                if let Some(cfg) = &ext.config_file {
+                    if !is_safe_relative_path(cfg) {
+                        return Err(format!("unsafe relative path in extension.config_file: '{cfg}'"));
+                    }
                 }
             }
         }
@@ -300,6 +395,8 @@ mod tests {
             window_match: None,
             bridge: None,
             locale: None,
+            theme: None,
+            extension: None,
         };
         assert!(m.validate().is_ok());
         let json = serde_json::to_string(&m).unwrap();
@@ -329,7 +426,68 @@ mod tests {
             window_match: None,
             bridge: None,
             locale: None,
+            theme: None,
+            extension: None,
         };
         assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn theme_and_extension_manifests_validate() {
+        let th = ComponentManifest {
+            schema_version: 1,
+            kind: ComponentKind::ThemePack,
+            id: "ocean_glass".into(),
+            display_name: "Ocean Glass".into(),
+            version: "1.0.0".into(),
+            author: "Community".into(),
+            trust_tier: TrustTier::Community,
+            description: None,
+            homepage: None,
+            min_core_version: Some("1.0.2".into()),
+            protocol_version: None,
+            tested_host_versions: None,
+            accent_color: Some("#2AA8FF".into()),
+            assets: None,
+            detect: None,
+            window_match: None,
+            bridge: None,
+            locale: None,
+            theme: Some(ThemeSpec {
+                theme_file: "theme.json".into(),
+                base_mode: Some("dark".into()),
+                preview_accent: Some("#2AA8FF".into()),
+            }),
+            extension: None,
+        };
+        assert!(th.validate().is_ok());
+
+        let ext = ComponentManifest {
+            schema_version: 1,
+            kind: ComponentKind::ExtensionPack,
+            id: "webhook_notify".into(),
+            display_name: "Webhook Notifier".into(),
+            version: "1.0.0".into(),
+            author: "Community".into(),
+            trust_tier: TrustTier::Community,
+            description: None,
+            homepage: None,
+            min_core_version: Some("1.0.2".into()),
+            protocol_version: Some(1),
+            tested_host_versions: None,
+            accent_color: None,
+            assets: None,
+            detect: None,
+            window_match: None,
+            bridge: None,
+            locale: None,
+            theme: None,
+            extension: Some(ExtensionSpec {
+                capabilities: vec!["post_turn_hook".into()],
+                entry: Some("payload/hook.ps1".into()),
+                config_file: None,
+            }),
+        };
+        assert!(ext.validate().is_ok());
     }
 }

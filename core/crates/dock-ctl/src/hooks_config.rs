@@ -9,7 +9,7 @@ pub const TRAYGENT_HOOK_KEY: &str = "traygent";
 pub fn render_antigravity_plugin_json() -> Value {
     json!({
         "name": "traygent",
-        "version": "1.0.1",
+        "version": "1.0.2",
         "description": "Traygent Windows 11 taskbar status and quick approval bridge"
     })
 }
@@ -32,6 +32,12 @@ pub fn render_antigravity_hooks_json(hook_exe: &Path) -> Value {
         TRAYGENT_HOOK_KEY: {
             "enabled": true,
             "SessionStart": [
+                { "type": "command", "command": obs_cmd, "timeout": 5 }
+            ],
+            "PreInvocation": [
+                { "type": "command", "command": obs_cmd, "timeout": 5 }
+            ],
+            "PostInvocation": [
                 { "type": "command", "command": obs_cmd, "timeout": 5 }
             ],
             "PreToolUse": [

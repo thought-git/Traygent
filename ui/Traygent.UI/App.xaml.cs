@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Traygent.UI.Capsule;
+using Traygent.UI.Components;
 using Traygent.UI.Flyout;
 using Traygent.UI.Ipc;
 using Traygent.UI.State;
@@ -10,6 +11,7 @@ namespace Traygent.UI;
 
 public partial class App : Application
 {
+    private readonly Task _registryReady;
     private DockStore? _store;
     private HubPipeClient? _pipeClient;
     private TaskbarCapsuleWindow? _capsule;
@@ -19,6 +21,8 @@ public partial class App : Application
 
     public App()
     {
+        // Only file I/O and manifest deserialization run on the worker.
+        _registryReady = Task.Run(ComponentRegistry.LoadInitial);
         InitializeComponent();
         UnhandledException += (_, e) =>
         {
@@ -37,7 +41,7 @@ public partial class App : Application
         catch { }
     }
 
-    protected override void OnLaunched(LaunchActivatedEventArgs args)
+    protected override async void OnLaunched(LaunchActivatedEventArgs args)
     {
         var cmdArgs = Environment.GetCommandLineArgs();
         var demoMode = cmdArgs.Any(a => a.Equals("--demo", StringComparison.OrdinalIgnoreCase));
@@ -62,6 +66,9 @@ public partial class App : Application
             return;
         }
 
+        // Yield the dispatcher if loading is still in progress. Keep all UI subscriptions on STA.
+        try { await _registryReady; }
+        catch (Exception ex) { LogError("Component startup", ex); }
         _store = new DockStore();
         _pipeClient = new HubPipeClient(scope);
         var dispatcher = DispatcherQueue.GetForCurrentThread();
@@ -71,38 +78,57 @@ public partial class App : Application
             TryEnsureHubRunning(scope);
         }
 
-        _flyout = new QuickFlyoutWindow(_store, _pipeClient);
+        var actions = new HubActions(_store, _pipeClient);
         _capsule = new TaskbarCapsuleWindow(_store);
-        _flyout.SetCapsuleHwnd(_capsule.Hwnd);
-        _capsule.CapsuleHwndChanged += newHwnd => _flyout.SetCapsuleHwnd(newHwnd);
+        _capsule.CapsuleHwndChanged += newHwnd => _flyout?.SetCapsuleHwnd(newHwnd);
+
+        QuickFlyoutWindow? GetFlyout()
+        {
+            if (_flyout is not null) return _flyout;
+            try
+            {
+                var window = new QuickFlyoutWindow(_store, _pipeClient, actions);
+                window.SetCapsuleHwnd(_capsule.Hwnd);
+                window.Closed += (_, _) => ShutdownApp();
+                _flyout = window;
+                return window;
+            }
+            catch (Exception ex)
+            {
+                LogError("Flyout initialization", ex);
+                return null;
+            }
+        }
 
         _capsule.CapsuleClicked += (x, y, w, h, scale) =>
         {
-            _flyout.ToggleNearAnchor(x, y, w, h, scale, retractTaskbar: _capsule.WasOpenedFromStartMenu);
+            GetFlyout()?.ToggleNearAnchor(x, y, w, h, scale, retractTaskbar: _capsule.WasOpenedFromStartMenu);
+        };
+        _capsule.AgentQuickLaunchRequested += agentKey =>
+        {
+            GetFlyout()?.QuickLaunchAgentFromExternal(agentKey);
         };
         _capsule.OpenSettingsRequested += (x, y, w, h, scale) =>
         {
-            _flyout.ShowSettingsNearAnchor(x, y, w, h, scale);
+            GetFlyout()?.ShowSettingsNearAnchor(x, y, w, h, scale);
         };
         _capsule.ToggleDndRequested += () =>
         {
             _store.DoNotDisturb = !_store.DoNotDisturb;
             if (_store.DoNotDisturb) _store.ClearFlashesOnView();
-            _flyout.RefreshUi();
+            _flyout?.RefreshUi();
             _capsule.UpdatePositionAndRender(forceShow: false);
         };
         _capsule.TogglePrivacyRequested += () =>
         {
             _store.PrivacyMode = !_store.PrivacyMode;
-            _flyout.RefreshUi();
+            _flyout?.RefreshUi();
         };
         _capsule.DemoTriggerRequested += () =>
         {
             _store.LoadDemoData();
         };
         _capsule.ExitRequested += ShutdownApp;
-
-        _flyout.Closed += (_, _) => ShutdownApp();
 
         // Marshal all Named Pipe events back to the single STA UI thread.
         _pipeClient.ConnectionChanged += connected =>
@@ -122,7 +148,7 @@ public partial class App : Application
         {
             _store.LoadDemoData();
             var anchor = _capsule.GetAnchorBounds();
-            _flyout.ShowNearAnchor(anchor.Left, anchor.Top, anchor.Width, anchor.Height, anchor.Scale);
+            GetFlyout()?.ShowNearAnchor(anchor.Left, anchor.Top, anchor.Width, anchor.Height, anchor.Scale);
         }
         else
         {

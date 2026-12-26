@@ -165,6 +165,7 @@ public sealed class TaskbarCapsuleWindow : IDisposable
 
     public event Action<nint>? CapsuleHwndChanged;
     public event Action<int, int, int, int, double>? CapsuleClicked;
+    public event Action<string>? AgentQuickLaunchRequested;
     public event Action<int, int, int, int, double>? OpenSettingsRequested;
     public event Action? ToggleDndRequested;
     public event Action? TogglePrivacyRequested;
@@ -1713,6 +1714,21 @@ public sealed class TaskbarCapsuleWindow : IDisposable
 
             case WM_LBUTTONDOWN:
                 {
+                    var localX = (short)(lParam.ToInt64() & 0xFFFF);
+                    var ctrlHeld = (wParam.ToInt64() & 0x0008 /* MK_CONTROL */) != 0;
+                    if (ctrlHeld && !_isCompactMode)
+                    {
+                        var quickSlot = HitTestAgentSlot(localX);
+                        if (quickSlot >= 0 && quickSlot < _store.AgentOrder.Count)
+                        {
+                            _dragSlot = -1;
+                            _isDragging = false;
+                            _suppressNextLButtonUp = true;
+                            AgentQuickLaunchRequested?.Invoke(_store.AgentOrder[quickSlot].Key);
+                            return 0;
+                        }
+                    }
+
                     var fg = Win32Shell.GetCurrentForegroundWindow();
                     if (Win32Shell.IsStartOrSearchOverlayWindow(fg))
                     {
@@ -1729,7 +1745,6 @@ public sealed class TaskbarCapsuleWindow : IDisposable
                         return 0;
                     }
                     _suppressNextLButtonUp = false;
-                    var localX = (short)(lParam.ToInt64() & 0xFFFF);
                     _dragSlot = HitTestAgentSlot(localX);
                     _dragStartX = localX;
                     _isDragging = false;

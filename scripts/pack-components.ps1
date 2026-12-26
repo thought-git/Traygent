@@ -64,6 +64,23 @@ Pack-One "deepseek_harness" {
     Copy-Item $dshSrc $dshDst -Recurse -Force
 }
 
+foreach ($extraKind in @("theme-pack", "extension-pack")) {
+    $kindDir = Join-Path $RepoRoot "components\$extraKind"
+    if (Test-Path $kindDir) {
+        Get-ChildItem -Path $kindDir -Directory | ForEach-Object {
+            $mPath = Join-Path $_.FullName "manifest.json"
+            if (-not (Test-Path $mPath)) { return }
+            $m = Get-Content $mPath -Raw | ConvertFrom-Json
+            $id = $m.id
+            $ver = $m.version
+            $outFile = Join-Path $OutDir "$id-$ver.tgcomp"
+            Write-Host "Packing $extraKind/$id@$ver -> $outFile"
+            & $DockCtl component pack $_.FullName --out $outFile
+            if ($LASTEXITCODE -ne 0) { throw "Failed to pack $extraKind/$id@$ver" }
+        }
+    }
+}
+
 Remove-Item $StageRoot -Recurse -Force
 
 $regOut = Join-Path $OutDir "registry.json"

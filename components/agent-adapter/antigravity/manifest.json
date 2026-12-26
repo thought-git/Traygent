@@ -3,7 +3,7 @@
   "kind": "agent-adapter",
   "id": "antigravity",
   "display_name": "Antigravity",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "author": "Traygent Official",
   "trust_tier": "official",
   "description": "Google Antigravity PreToolUse / PostToolUse / Stop bridge component",

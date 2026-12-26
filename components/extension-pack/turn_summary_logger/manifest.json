@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "kind": "extension-pack",
+  "id": "turn_summary_logger",
+  "display_name": "对话完成日报 · Turn Logger",
+  "version": "1.0.2",
+  "author": "Traygent Official",
+  "trust_tier": "official",
+  "description": "Appends a Markdown summary (agent, project, turn usage & remaining quota) on every completed turn",
+  "min_core_version": "1.0.2",
+  "protocol_version": 1,
+  "extension": {
+    "capabilities": ["post_turn_hook"],
+    "config_file": "config.json"
+  }
+}

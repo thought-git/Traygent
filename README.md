@@ -10,7 +10,7 @@
   <a href="README.ko-KR.md">한국어</a>
 </p>
 
-# Traygent (v1.0.1)
+# Traygent (v1.0.2)
 
 > A lightweight Windows 11 taskbar-left efficiency widget for monitoring, approving, answering, and jumping across multiple AI coding agents — built with **Rust** (`dock-hub` / `dock-ctl` / standalone adapters) + **WinUI 3** (`Traygent.UI`).
 
@@ -63,12 +63,12 @@ cargo test --workspace
 
 ### Build Core, Portable ZIP, Installer & Separated Components
 ```powershell
-.\scripts\build-release.ps1 -Version "1.0.1"
+.\scripts\build-release.ps1 -Version "1.0.2"
 ```
 
 Outputs are generated under `dist/`:
-- `Traygent-v1.0.1-win-x64-Setup.exe` (when Inno Setup is installed)
-- `Traygent-v1.0.1-win-x64-portable.zip` (portable mode with `portable.flag`)
+- `Traygent-v1.0.2-win-x64-Setup.exe` (when Inno Setup is installed)
+- `Traygent-v1.0.2-win-x64-portable.zip` (portable mode with `portable.flag`)
 - `components/*.tgcomp` + `components/registry.json`
 - `SHA256SUMS.txt`
 

@@ -9,9 +9,16 @@
                     VerticalContentAlignment="Stretch"
                     IsTabStop="False">
         <Grid x:Name="RootGrid" KeyDown="RootGrid_KeyDown">
+            <Image x:Name="ThemeBgImage" IsHitTestVisible="False" Visibility="Collapsed"
+                   Stretch="UniformToFill" Opacity="0.25" RenderTransformOrigin="0.5,0.5">
+                <Image.RenderTransform>
+                    <CompositeTransform x:Name="ThemeBgTransform" />
+                </Image.RenderTransform>
+            </Image>
             <!-- Main List View -->
             <Grid x:Name="MainView">
                 <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
@@ -58,8 +65,16 @@
                     </StackPanel>
                 </Grid>
 
+                <!-- Quick Launch Agent Strip -->
+                <ScrollViewer x:Name="QuickLaunchBar" Grid.Row="1" Margin="14,0,14,8"
+                              HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled"
+                              HorizontalScrollMode="Auto" VerticalScrollMode="Disabled"
+                              Visibility="Collapsed">
+                    <StackPanel x:Name="QuickLaunchPanel" Orientation="Horizontal" Spacing="6" />
+                </ScrollViewer>
+
                 <!-- Inline Sound Volume Panel -->
-                <Border x:Name="SoundPanel" Grid.Row="1" Visibility="Collapsed" Margin="14,0,14,8" Padding="10,7"
+                <Border x:Name="SoundPanel" Grid.Row="2" Visibility="Collapsed" Margin="14,0,14,8" Padding="10,7"
                         CornerRadius="8" BorderThickness="1"
                         BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                         Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
@@ -88,7 +103,7 @@
                 </Border>
 
                 <!-- Segmented Filter Tabs -->
-                <Border Grid.Row="2" Margin="14,0,14,8" Padding="3" CornerRadius="8"
+                <Border Grid.Row="3" Margin="14,0,14,8" Padding="3" CornerRadius="8"
                         Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
                         BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
                     <Grid ColumnSpacing="2">
@@ -106,13 +121,13 @@
                 </Border>
 
                 <!-- Queued banner -->
-                <Button x:Name="QueuedBanner" Grid.Row="3" Visibility="Collapsed"
+                <Button x:Name="QueuedBanner" Grid.Row="4" Visibility="Collapsed"
                         HorizontalAlignment="Center" Margin="0,4,0,4"
                         Style="{StaticResource AccentButtonStyle}"
                         Click="QueuedBanner_Click" />
 
                 <!-- Card List -->
-                <ScrollViewer Grid.Row="4" Padding="14,2,14,10"
+                <ScrollViewer Grid.Row="5" Padding="14,2,14,10"
                               VerticalScrollBarVisibility="Auto"
                               PointerEntered="ListArea_PointerEntered"
                               PointerExited="ListArea_PointerExited">
@@ -120,7 +135,7 @@
                 </ScrollViewer>
 
                 <!-- Footer -->
-                <Grid Grid.Row="5" Padding="12,8" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
+                <Grid Grid.Row="6" Padding="12,8" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
                     <Button HorizontalAlignment="Left" Style="{StaticResource SubtleIconButtonStyle}" Padding="8,6" Click="OpenHistory_Click">
                         <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                             <FontIcon Glyph="&#xE81C;" FontSize="12" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
@@ -382,6 +397,25 @@
                                             </Button>
                                         </Grid>
                                     </StackPanel>
+                                    <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                                    <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                            Style="{StaticResource SubtleIconButtonStyle}" Padding="4,6"
+                                            Click="OpenAppearance_Click">
+                                        <Grid ColumnSpacing="8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Spacing="2" VerticalAlignment="Center">
+                                                <TextBlock x:Name="SettingsAppearanceStudioTitle" Text="Appearance Studio &amp; Theme Export" FontSize="12.5" FontWeight="SemiBold" />
+                                                <TextBlock x:Name="SettingsAppearanceStudioSub" Text="Customize colors, background image, opacity and export as a .tgcomp theme pack" FontSize="11"
+                                                           TextWrapping="Wrap"
+                                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                            </StackPanel>
+                                            <FontIcon Grid.Column="1" Glyph="&#xE76C;" FontSize="12" VerticalAlignment="Center"
+                                                      Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        </Grid>
+                                    </Button>
                                 </StackPanel>
                             </Border>
                         </StackPanel>
@@ -620,7 +654,7 @@
                             <TextBlock x:Name="SettingsFooterTip" Text="Tip: Drag icons on the taskbar capsule to reorder"
                                        FontSize="11" TextWrapping="Wrap" TextAlignment="Center"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                            <TextBlock Text="Traygent v1.0.1"
+                            <TextBlock Text="Traygent v1.0.2"
                                        FontSize="11" TextAlignment="Center" Opacity="0.72"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                         </StackPanel>
@@ -710,9 +744,13 @@
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
                             <Button x:Name="CompTabAgents" Grid.Column="0" Style="{StaticResource SegmentedTabActiveStyle}" Content="Agents" Tag="agent-adapter" Click="CompTab_Click" />
-                            <Button x:Name="CompTabLocales" Grid.Column="1" Style="{StaticResource SegmentedTabStyle}" Content="Language Packs" Tag="locale-pack" Click="CompTab_Click" />
+                            <Button x:Name="CompTabLocales" Grid.Column="1" Style="{StaticResource SegmentedTabStyle}" Content="Locales" Tag="locale-pack" Click="CompTab_Click" />
+                            <Button x:Name="CompTabThemes" Grid.Column="2" Style="{StaticResource SegmentedTabStyle}" Content="Themes" Tag="theme-pack" Click="CompTab_Click" />
+                            <Button x:Name="CompTabExtensions" Grid.Column="3" Style="{StaticResource SegmentedTabStyle}" Content="Extensions" Tag="extension-pack" Click="CompTab_Click" />
                         </Grid>
                     </Border>
                     <Grid ColumnSpacing="8">
@@ -742,6 +780,333 @@
                 <ScrollViewer x:Name="ComponentsScrollViewer" Grid.Row="2" Padding="14,10,14,56" VerticalScrollBarVisibility="Auto">
                     <StackPanel x:Name="ComponentsPanel" Spacing="10" />
                 </ScrollViewer>
+            </Grid>
+
+            <!-- Appearance Studio & Theme Pack Exporter SubView -->
+            <Grid x:Name="AppearanceView" Visibility="Collapsed">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+
+                <Grid Grid.Row="0" Padding="16,11,12,11" BorderThickness="0,0,0,1" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock x:Name="AppearanceHeaderLabel" Grid.Column="0" Text="Appearance Studio" FontSize="16" FontWeight="SemiBold"
+                               TextTrimming="CharacterEllipsis"
+                               TextLineBounds="Tight" VerticalAlignment="Center" />
+                    <Button Grid.Column="1" Style="{StaticResource SubtleIconButtonStyle}" Padding="8,6" Click="BackFromAppearance_Click">
+                        <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                            <TextBlock x:Name="AppearanceBackLabel" Text="Back" FontSize="12" TextLineBounds="Tight" VerticalAlignment="Center" />
+                            <FontIcon Glyph="&#xE72A;" FontSize="12" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                </Grid>
+
+                <ScrollViewer x:Name="AppearanceScrollViewer" Grid.Row="1" Padding="14,12,14,24" VerticalScrollBarVisibility="Auto">
+                    <StackPanel Spacing="12">
+                        <!-- Colors (Background, Accent, Primary Font, Secondary Font) -->
+                        <Border CornerRadius="10" BorderThickness="1"
+                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                Padding="12,10">
+                            <StackPanel Spacing="9">
+                                <TextBlock x:Name="AppearanceColorsTitle" Text="Colors &amp; Font Readability" FontSize="12.5" FontWeight="SemiBold" />
+
+                                <!-- Row: Flyout Background -->
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <Border x:Name="SwatchFlyoutBg" Width="22" Height="22" CornerRadius="6" BorderThickness="1" BorderBrush="#66888888" />
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                        <TextBlock x:Name="AppearanceBgTitle" Text="Flyout Background" FontSize="12" FontWeight="Medium" />
+                                        <TextBlock x:Name="LabelFlyoutBgHex" Text="Default" FontSize="10.5" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    </StackPanel>
+                                    <Button Grid.Column="2" Padding="9,5" CornerRadius="6" Tag="flyout_bg" Click="OpenColorPickerSlot_Click">
+                                        <TextBlock x:Name="PickBtnBgLabel" Text="Pick Color" FontSize="11.5" TextLineBounds="Tight" />
+                                    </Button>
+                                </Grid>
+
+                                <!-- Row: Accent Color -->
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <Border x:Name="SwatchAccent" Width="22" Height="22" CornerRadius="6" BorderThickness="1" BorderBrush="#66888888" />
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                        <TextBlock x:Name="AppearanceAccentTitle" Text="Theme Accent" FontSize="12" FontWeight="Medium" />
+                                        <TextBlock x:Name="LabelAccentHex" Text="Default" FontSize="10.5" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    </StackPanel>
+                                    <Button Grid.Column="2" Padding="9,5" CornerRadius="6" Tag="accent" Click="OpenColorPickerSlot_Click">
+                                        <TextBlock x:Name="PickBtnAccentLabel" Text="Pick Color" FontSize="11.5" TextLineBounds="Tight" />
+                                    </Button>
+                                </Grid>
+
+                                <!-- Row: Primary Font Color -->
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <Border x:Name="SwatchTextPrimary" Width="22" Height="22" CornerRadius="6" BorderThickness="1" BorderBrush="#66888888" />
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                        <TextBlock x:Name="AppearanceTextPrimaryTitle" Text="Primary Text Color" FontSize="12" FontWeight="Medium" />
+                                        <TextBlock x:Name="LabelTextPrimaryHex" Text="Default" FontSize="10.5" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    </StackPanel>
+                                    <Button Grid.Column="2" Padding="9,5" CornerRadius="6" Tag="text_primary" Click="OpenColorPickerSlot_Click">
+                                        <TextBlock x:Name="PickBtnTextPrimaryLabel" Text="Pick Color" FontSize="11.5" TextLineBounds="Tight" />
+                                    </Button>
+                                </Grid>
+
+                                <!-- Row: Secondary Font Color -->
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <Border x:Name="SwatchTextSecondary" Width="22" Height="22" CornerRadius="6" BorderThickness="1" BorderBrush="#66888888" />
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                        <TextBlock x:Name="AppearanceTextSecondaryTitle" Text="Secondary Text Color" FontSize="12" FontWeight="Medium" />
+                                        <TextBlock x:Name="LabelTextSecondaryHex" Text="Default" FontSize="10.5" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    </StackPanel>
+                                    <Button Grid.Column="2" Padding="9,5" CornerRadius="6" Tag="text_secondary" Click="OpenColorPickerSlot_Click">
+                                        <TextBlock x:Name="PickBtnTextSecondaryLabel" Text="Pick Color" FontSize="11.5" TextLineBounds="Tight" />
+                                    </Button>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Background Image & Interactive Cropper -->
+                        <Border CornerRadius="10" BorderThickness="1"
+                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                Padding="12,10">
+                            <StackPanel Spacing="8">
+                                <TextBlock x:Name="AppearanceImgTitle" Text="Background Image &amp; Crop" FontSize="12.5" FontWeight="SemiBold" />
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <Button x:Name="AppearancePickImgBtn" HorizontalAlignment="Stretch" CornerRadius="6" Padding="8,6"
+                                            Click="AppearancePickImg_Click">
+                                        <TextBlock x:Name="AppearancePickImgLabel" Text="Choose Image (.png / .jpg / .webp)" FontSize="11.5" TextLineBounds="Tight" />
+                                    </Button>
+                                    <Button x:Name="AppearanceClearImgBtn" Grid.Column="1" Style="{StaticResource SubtleIconButtonStyle}"
+                                            Padding="9,6" Click="AppearanceClearImg_Click" Visibility="Collapsed">
+                                        <TextBlock x:Name="AppearanceClearImgLabel" Text="Clear" FontSize="11.5" TextLineBounds="Tight" />
+                                    </Button>
+                                </Grid>
+                                <TextBlock x:Name="AppearanceImgStatusText" FontSize="11" TextTrimming="CharacterEllipsis"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+
+                                <!-- Interactive Drag-to-Crop Viewport -->
+                                <StackPanel x:Name="AppearanceCropSection" Spacing="6" Visibility="Collapsed">
+                                    <TextBlock x:Name="AppearanceCropHint" Text="Drag inside preview to adjust crop area" FontSize="11"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <Border x:Name="AppearanceCropViewport" Height="152" CornerRadius="8"
+                                            BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                            Background="#22000000"
+                                            PointerPressed="CropViewport_PointerPressed"
+                                            PointerMoved="CropViewport_PointerMoved"
+                                            PointerReleased="CropViewport_PointerReleased"
+                                            PointerCaptureLost="CropViewport_PointerCaptureLost">
+                                        <Grid>
+                                            <Image x:Name="AppearanceCropPreviewImage" Stretch="UniformToFill" RenderTransformOrigin="0.5,0.5">
+                                                <Image.RenderTransform>
+                                                    <CompositeTransform x:Name="AppearanceCropTransform" />
+                                                </Image.RenderTransform>
+                                            </Image>
+                                        </Grid>
+                                    </Border>
+                                    <Grid ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock x:Name="AppearanceZoomLabel" Text="Zoom" FontSize="11.5" VerticalAlignment="Center"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <Slider x:Name="AppearanceZoomSlider" Grid.Column="1" Minimum="100" Maximum="300" StepFrequency="5"
+                                                VerticalAlignment="Center" ValueChanged="AppearanceZoomSlider_ValueChanged" />
+                                        <TextBlock x:Name="AppearanceZoomValueText" Grid.Column="2" Text="100%" FontSize="11.5" Width="38"
+                                                   TextAlignment="Right" VerticalAlignment="Center"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <Button x:Name="AppearanceCropResetBtn" Grid.Column="3" Style="{StaticResource SubtleIconButtonStyle}"
+                                                Padding="7,4" Click="AppearanceCropReset_Click">
+                                            <TextBlock x:Name="AppearanceCropResetLabel" Text="Center" FontSize="11" TextLineBounds="Tight" />
+                                        </Button>
+                                    </Grid>
+                                </StackPanel>
+
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Name="AppearanceOpacityLabel" Text="Opacity" FontSize="11.5" VerticalAlignment="Center"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <Slider x:Name="AppearanceOpacitySlider" Grid.Column="1" Minimum="0" Maximum="100" StepFrequency="5"
+                                            VerticalAlignment="Center" ValueChanged="AppearanceOpacitySlider_ValueChanged" />
+                                    <TextBlock x:Name="AppearanceOpacityValueText" Grid.Column="2" Text="25%" FontSize="11.5" Width="34"
+                                               TextAlignment="Right" VerticalAlignment="Center"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                </Grid>
+                                <Border Padding="3" CornerRadius="8"
+                                        Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
+                                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                                    <Grid ColumnSpacing="2">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <Button x:Name="StretchFillCropBtn" Grid.Column="0" Style="{StaticResource SegmentedTabActiveStyle}" Content="Cover" Tag="UniformToFill" Click="AppearanceStretch_Click" />
+                                        <Button x:Name="StretchContainBtn" Grid.Column="1" Style="{StaticResource SegmentedTabStyle}" Content="Fit" Tag="Uniform" Click="AppearanceStretch_Click" />
+                                        <Button x:Name="StretchFullBtn" Grid.Column="2" Style="{StaticResource SegmentedTabStyle}" Content="Stretch" Tag="Fill" Click="AppearanceStretch_Click" />
+                                    </Grid>
+                                </Border>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Export as .tgcomp Theme Pack -->
+                        <Border CornerRadius="10" BorderThickness="1"
+                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                Padding="12,10">
+                            <StackPanel Spacing="8">
+                                <TextBlock x:Name="AppearanceExportTitle" Text="Export as Theme Pack (.tgcomp)" FontSize="12.5" FontWeight="SemiBold" />
+                                <TextBlock x:Name="AppearanceExportSub" Text="Package your current colors and background image as a shareable .tgcomp for the component registry."
+                                           FontSize="11" TextWrapping="Wrap"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                <TextBox x:Name="AppearanceExportNameBox" PlaceholderText="Theme Name (e.g. Sunset Glass)" FontSize="12"
+                                         GotFocus="AppearanceTextBox_GotFocus" LostFocus="AppearanceTextBox_LostFocus" />
+                                <TextBox x:Name="AppearanceExportAuthorBox" PlaceholderText="Author (optional)" FontSize="12"
+                                         GotFocus="AppearanceTextBox_GotFocus" LostFocus="AppearanceTextBox_LostFocus" />
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <Button x:Name="AppearanceExportBtn" Style="{StaticResource AccentButtonStyle}"
+                                            HorizontalAlignment="Stretch" CornerRadius="6" Padding="10,7"
+                                            Click="AppearanceExport_Click">
+                                        <TextBlock x:Name="AppearanceExportBtnLabel" Text="Export .tgcomp" FontSize="12" FontWeight="SemiBold" TextLineBounds="Tight" />
+                                    </Button>
+                                    <Button x:Name="AppearanceResetBtn" Grid.Column="1" Style="{StaticResource SubtleIconButtonStyle}"
+                                            Padding="10,7" Click="AppearanceReset_Click">
+                                        <TextBlock x:Name="AppearanceResetBtnLabel" Text="Reset Default" FontSize="11.5" TextLineBounds="Tight" />
+                                    </Button>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+            </Grid>
+
+            <!-- Free Color Picker & Screen Eyedropper SubView -->
+            <Grid x:Name="ColorPickerView" Visibility="Collapsed">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+
+                <Grid Grid.Row="0" Padding="16,11,12,11" BorderThickness="0,0,0,1" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock x:Name="ColorPickerHeaderLabel" Grid.Column="0" Text="Color Picker" FontSize="16" FontWeight="SemiBold"
+                               TextTrimming="CharacterEllipsis" TextLineBounds="Tight" VerticalAlignment="Center" />
+                    <Button Grid.Column="1" Style="{StaticResource SubtleIconButtonStyle}" Padding="8,6" Click="BackFromColorPicker_Click">
+                        <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                            <TextBlock x:Name="ColorPickerBackLabel" Text="Back" FontSize="12" TextLineBounds="Tight" VerticalAlignment="Center" />
+                            <FontIcon Glyph="&#xE72A;" FontSize="12" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                </Grid>
+
+                <ScrollViewer x:Name="ColorPickerScrollViewer" Grid.Row="1" Padding="14,10" VerticalScrollBarVisibility="Auto">
+                    <StackPanel Spacing="10">
+                        <Button x:Name="ColorPickerEyedropperBtn" HorizontalAlignment="Stretch" CornerRadius="6" Padding="10,7"
+                                Click="ColorPickerEyedropper_Click">
+                            <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <FontIcon Glyph="&#xEF3C;" FontSize="13" VerticalAlignment="Center" />
+                                <TextBlock x:Name="ColorPickerEyedropperLabel" Text="Screen Eyedropper (Click anywhere on screen)" FontSize="12" TextLineBounds="Tight" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+
+                        <ColorPicker x:Name="StudioColorPicker"
+                                     HorizontalAlignment="Center"
+                                     ColorSpectrumShape="Ring"
+                                     IsMoreButtonVisible="False"
+                                     IsColorSliderVisible="True"
+                                     IsColorChannelTextInputVisible="False"
+                                     IsHexInputVisible="False"
+                                     IsAlphaEnabled="True"
+                                     IsAlphaSliderVisible="True"
+                                     IsAlphaTextInputVisible="False"
+                                     ColorChanged="StudioColorPicker_ColorChanged" />
+
+                        <!-- Manual RGB & HEX Input -->
+                        <Grid ColumnSpacing="6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="1.5*" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" Spacing="2">
+                                <TextBlock Text="R" FontSize="10.5" Foreground="{ThemeResource TextFillColorSecondaryBrush}" HorizontalAlignment="Center" />
+                                <TextBox x:Name="PickerRBox" FontSize="12" TextAlignment="Center"
+                                         GotFocus="AppearanceTextBox_GotFocus" LostFocus="PickerRgbHexBox_LostFocus" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" Spacing="2">
+                                <TextBlock Text="G" FontSize="10.5" Foreground="{ThemeResource TextFillColorSecondaryBrush}" HorizontalAlignment="Center" />
+                                <TextBox x:Name="PickerGBox" FontSize="12" TextAlignment="Center"
+                                         GotFocus="AppearanceTextBox_GotFocus" LostFocus="PickerRgbHexBox_LostFocus" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="2" Spacing="2">
+                                <TextBlock Text="B" FontSize="10.5" Foreground="{ThemeResource TextFillColorSecondaryBrush}" HorizontalAlignment="Center" />
+                                <TextBox x:Name="PickerBBox" FontSize="12" TextAlignment="Center"
+                                         GotFocus="AppearanceTextBox_GotFocus" LostFocus="PickerRgbHexBox_LostFocus" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="3" Spacing="2">
+                                <TextBlock Text="HEX" FontSize="10.5" Foreground="{ThemeResource TextFillColorSecondaryBrush}" HorizontalAlignment="Center" />
+                                <TextBox x:Name="PickerHexBox" FontSize="12" PlaceholderText="#RRGGBB"
+                                         GotFocus="AppearanceTextBox_GotFocus" LostFocus="PickerHexBox_LostFocus" />
+                            </StackPanel>
+                        </Grid>
+                    </StackPanel>
+                </ScrollViewer>
+
+                <Grid Grid.Row="2" Padding="14,10" ColumnSpacing="8" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Button x:Name="ColorPickerApplyBtn" Style="{StaticResource AccentButtonStyle}"
+                            HorizontalAlignment="Stretch" CornerRadius="6" Padding="10,7"
+                            Click="ColorPickerApply_Click">
+                        <TextBlock x:Name="ColorPickerApplyLabel" Text="Apply Color" FontSize="12" FontWeight="SemiBold" TextLineBounds="Tight" />
+                    </Button>
+                    <Button x:Name="ColorPickerClearBtn" Grid.Column="1" Style="{StaticResource SubtleIconButtonStyle}"
+                            Padding="10,7" Click="ColorPickerClear_Click">
+                        <TextBlock x:Name="ColorPickerClearLabel" Text="Reset" FontSize="11.5" TextLineBounds="Tight" />
+                    </Button>
+                </Grid>
             </Grid>
 
             <!-- First-Run Guide, Known Limitations, Security Warning & Disclaimer SubView -->

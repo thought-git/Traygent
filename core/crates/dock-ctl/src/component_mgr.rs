@@ -198,6 +198,8 @@ pub fn parse_component_kind(s: &str) -> Option<ComponentKind> {
     match s.trim().to_ascii_lowercase().as_str() {
         "agent-adapter" | "agent_adapter" | "agent" => Some(ComponentKind::AgentAdapter),
         "locale-pack" | "locale_pack" | "locale" => Some(ComponentKind::LocalePack),
+        "theme-pack" | "theme_pack" | "theme" => Some(ComponentKind::ThemePack),
+        "extension-pack" | "extension_pack" | "extension" => Some(ComponentKind::ExtensionPack),
         _ => None,
     }
 }
@@ -323,6 +325,93 @@ fn load_and_validate_dir(dir: &Path) -> Result<ComponentManifest, Vec<String>> {
                         "missing locale strings file '{}': {e}",
                         loc.strings_file
                     )),
+                }
+            }
+        }
+        ComponentKind::ThemePack => {
+            if let Some(th) = &manifest.theme {
+                let theme_path = dir.join(&th.theme_file);
+                match fs::read_to_string(&theme_path) {
+                    Ok(content) => match serde_json::from_str::<serde_json::Value>(&content) {
+                        Ok(val) if val.is_object() => {
+                            let obj = val.as_object().unwrap();
+                            for img_field in ["background_image", "header_banner_image"] {
+                                if let Some(rel) = obj.get(img_field).and_then(|v| v.as_str()) {
+                                    let trimmed = rel.trim();
+                                    if !trimmed.is_empty() {
+                                        if trimmed.starts_with('/')
+                                            || trimmed.starts_with('\\')
+                                            || trimmed.split(['/', '\\']).any(|s| s == "..")
+                                            || (trimmed.len() >= 2 && trimmed.as_bytes()[1] == b':')
+                                        {
+                                            errors.push(format!(
+                                                "unsafe relative path in theme.{img_field}: '{trimmed}'"
+                                            ));
+                                        } else {
+                                            let img_path = dir.join(trimmed);
+                                            let ext_ok = img_path
+                                                .extension()
+                                                .and_then(|e| e.to_str())
+                                                .is_some_and(|e| {
+                                                    matches!(
+                                                        e.to_ascii_lowercase().as_str(),
+                                                        "png" | "jpg" | "jpeg" | "webp"
+                                                    )
+                                                });
+                                            if !ext_ok {
+                                                errors.push(format!(
+                                                    "theme.{img_field} must be .png/.jpg/.jpeg/.webp: '{trimmed}'"
+                                                ));
+                                            } else if !img_path.exists() {
+                                                errors.push(format!(
+                                                    "declared theme.{img_field} missing: '{trimmed}'"
+                                                ));
+                                            } else if let Ok(meta) = fs::metadata(&img_path) {
+                                                if meta.len() > 8 * 1024 * 1024 {
+                                                    errors.push(format!(
+                                                        "theme.{img_field} exceeds 8 MiB limit: '{trimmed}'"
+                                                    ));
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some(op) = obj.get("background_image_opacity") {
+                                if !op
+                                    .as_f64()
+                                    .is_some_and(|v| (0.0..=1.0).contains(&v))
+                                {
+                                    errors.push(
+                                        "theme.background_image_opacity must be a number between 0.0 and 1.0"
+                                            .into(),
+                                    );
+                                }
+                            }
+                        }
+                        _ => errors.push(format!(
+                            "theme file '{}' must be a valid JSON object",
+                            th.theme_file
+                        )),
+                    },
+                    Err(e) => errors.push(format!(
+                        "missing theme file '{}': {e}",
+                        th.theme_file
+                    )),
+                }
+            }
+        }
+        ComponentKind::ExtensionPack => {
+            if let Some(ext) = &manifest.extension {
+                if let Some(entry) = &ext.entry {
+                    if !dir.join(entry).exists() {
+                        errors.push(format!("declared extension.entry missing: {entry}"));
+                    }
+                }
+                if let Some(cfg) = &ext.config_file {
+                    if !dir.join(cfg).exists() {
+                        errors.push(format!("declared extension.config_file missing: {cfg}"));
+                    }
                 }
             }
         }
@@ -621,7 +710,12 @@ pub fn uninstall_component(
 pub fn list_installed_components(data_root: Option<&Path>) -> Vec<InstalledComponentInfo> {
     let root = data_root.map(PathBuf::from).unwrap_or_else(resolve_data_root);
     let mut out = Vec::new();
-    for kind in [ComponentKind::AgentAdapter, ComponentKind::LocalePack] {
+    for kind in [
+        ComponentKind::AgentAdapter,
+        ComponentKind::LocalePack,
+        ComponentKind::ThemePack,
+        ComponentKind::ExtensionPack,
+    ] {
         let base = root.join("components").join(kind.dir_name());
         let Ok(entries) = fs::read_dir(&base) else {
             continue;

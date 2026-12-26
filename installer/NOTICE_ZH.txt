@@ -5,9 +5,11 @@ Traygent 安装前须知、现存已知限制、安全警告与免责声明
 感谢安装 Traygent！在继续安装前，请先了解以下说明：
 
 一、使用前引导
-1. 首次启动后，Traygent 会在 Windows 11 任务栏左侧显示状态胶囊（支持自动隐藏与居中任务栏）。
+1. 任务栏胶囊与快捷冷启动：
+   - 首次启动后，Traygent 会在 Windows 11 任务栏左侧显示状态胶囊（支持自动隐藏与居中任务栏），拖动胶囊内图标可自由排序。
+   - 单击胶囊展开/收起浮窗；点击浮窗顶部的 Agent 快捷栏，或按住 Ctrl + 左键点击胶囊内对应图标，即可一键冷启动（未运行）或切换窗口（已运行）。
 2. 软件默认采用「系统默认」语言（跟随系统；若系统语言非中/英文，将自动降级为英文），可在设置中随时切换或导入社区语言包。
-3. 本体与 Agent 适配组件解耦：安装完成后请打开浮窗 →「设置」→「组件与更新」，按需安装或更新 Antigravity、Codex、DeepSeek Harness 等适配组件。
+3. 本体与 Agent 适配组件解耦：安装完成后请打开浮窗 →「设置」→「组件与更新」，按需安装或更新 Antigravity、Codex、DeepSeek Harness 等适配组件；若某 Agent 自动查找启动程序失败，可在对应组件卡片点「定位程序」手动指定 .exe。
 4. 自行制作组件包引导：安装完成后，安装目录下自带完整开发指南 `COMPONENT_SDK.md`（也可查看仓库 `docs/COMPONENT_SDK.md`），支持自行编写两类 `.tgcomp` 组件包：
    - 多语言包（`locale-pack`）：准备 `manifest.json` + 翻译后的 `strings.json`；
    - Agent 适配组件（`agent-adapter`）：准备 `manifest.json` + 图标 + 遵循 Protocol v1 的适配器/插件。

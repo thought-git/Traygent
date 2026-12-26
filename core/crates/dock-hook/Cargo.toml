@@ -21,3 +21,6 @@ dock-adapters = { path = "../dock-adapters" }
 dock-ipc = { path = "../dock-ipc" }
 dock-policy = { path = "../dock-policy" }
 dock-protocol = { path = "../dock-protocol" }
+
+serde_json.workspace = true
+uuid.workspace = true
