@@ -150,6 +150,8 @@ impl AgentAdapter for CodexAdapter {
         let session_origin = classify_codex_session_origin(
             obj,
             hook_event_raw,
+            &session_id,
+            turn_id.as_deref(),
             cwd.as_deref(),
             workspace_root.as_deref(),
         );
@@ -324,13 +326,12 @@ fn is_path_under_codex_memories(path_str: &str, codex_home: &Path) -> bool {
     false
 }
 
-/// Classifies whether a Codex hook event comes from an internal background maintenance task
-/// (e.g. Codex memory consolidation under `$CODEX_HOME/memories_v2`) vs a user-initiated task.
-/// Never filters purely by folder name `memories_v2`, and preserves visibility if a human
-/// user explicitly submits a prompt (`UserPromptSubmit`) inside the memories directory.
+/// Client kind and UserPromptSubmit are not proof of interactive use.
 fn classify_codex_session_origin(
     obj: &serde_json::Map<String, Value>,
     hook_event_raw: Option<&str>,
+    session_id: &str,
+    turn_id: Option<&str>,
     cwd: Option<&str>,
     workspace_root: Option<&str>,
 ) -> Option<String> {
@@ -339,43 +340,55 @@ fn classify_codex_session_origin(
         "UserPromptSubmit" | "user_prompt_submit"
     );
 
-    // 1. Explicit structured source metadata from Codex if provided
+    let mut interactive = false;
+    let mut client = false;
     for key in ["source", "session_source", "thread_source", "origin", "initiator"] {
-        if let Some(raw) = obj.get(key).and_then(Value::as_str) {
-            let lower = raw.trim().to_ascii_lowercase();
-            if matches!(
-                lower.as_str(),
-                "memory"
-                    | "memories"
-                    | "memory_consolidation"
-                    | "internal_maintenance"
-                    | "maintenance"
-                    | "background_maintenance"
-                    | "system_maintenance"
-            ) {
-                return Some("internal_maintenance".to_string());
+        let Some(raw) = obj.get(key).and_then(Value::as_str) else { continue };
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "memory" | "memories" | "memory_consolidation" | "internal_maintenance"
+            | "maintenance" | "background_maintenance" | "system_maintenance" => {
+                return Some("internal_maintenance".into());
             }
-            if matches!(lower.as_str(), "user" | "interactive" | "cli" | "desktop") {
-                return Some("user".to_string());
-            }
+            "user" | "interactive" => interactive = true,
+            "cli" | "desktop" => client = true,
+            _ => {}
         }
     }
-
-    // 2. Explicit human prompt always marks the session as user-initiated
-    if is_user_prompt {
-        return Some("user".to_string());
-    }
-
-    // 3. Path under $CODEX_HOME/memories* without explicit internal source metadata is ONLY a clue:
-    //    mark as "unverified_memories" so it remains visible (never auto-hidden on late Hub attach/restart).
-    if let Some(codex_home) = resolve_codex_home_dir() {
-        let in_codex_memories = cwd.is_some_and(|p| is_path_under_codex_memories(p, &codex_home))
-            || workspace_root.is_some_and(|p| is_path_under_codex_memories(p, &codex_home));
-        if in_codex_memories {
-            return Some("unverified_memories".to_string());
+    if interactive { return Some("user".into()); }
+    if let Some(home) = resolve_codex_home_dir() {
+        let root = workspace_root.or(cwd);
+        if root.is_some_and(|p| is_path_under_codex_memories(p, &home))
+            || cwd.is_some_and(|p| is_path_under_codex_memories(p, &home))
+        {
+            // Only infer maintenance at the exact reserved root for ephemeral turns.
+            // Recheck every event: a delayed rollout restores an interactive session.
+            let reserved = home.join("memories_v2").canonicalize().ok();
+            let same_root = |path: &str| reserved.is_some() &&
+                Path::new(path).canonicalize().ok() == reserved;
+            if root.is_some_and(same_root) && cwd.is_none_or(same_root)
+                && let Ok(id) = Uuid::parse_str(session_id)
+            {
+                let sessions = home.join("sessions");
+                let hint = obj.get("transcript_path").or_else(|| obj.get("transcriptPath"))
+                    .and_then(Value::as_str).filter(|p| !p.is_empty()).map(Path::new);
+                if sessions.read_dir().is_ok() {
+                    if find_rollout(&sessions, &id.to_string(), hint).is_some() {
+                        return Some("user".into());
+                    }
+                    // The Hub keeps confirmed user sessions sticky. Do not promote
+                    // a generic startup event before the first identified turn.
+                    if turn_id.is_none_or(|t| t.trim().is_empty()) {
+                        return Some("unverified_memories".into());
+                    }
+                    if hint.is_none_or(|path| matches!(path.try_exists(), Ok(false))) {
+                        return Some("internal_maintenance".into());
+                    }
+                }
+            }
+            if !is_user_prompt && !client { return Some("unverified_memories".into()); }
         }
     }
-
+    if is_user_prompt || client { return Some("user".into()); }
     None
 }
 

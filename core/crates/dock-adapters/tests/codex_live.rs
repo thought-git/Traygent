@@ -397,3 +397,41 @@ fn live_events_use_only_this_session_and_this_turn() {
     assert_eq!(five_h, None);
     assert_eq!(weekly, Some(0));
 }
+
+#[test]
+fn ephemeral_memory_worker_is_not_an_interactive_prompt() {
+    let guard = TempDirGuard::new("traygent-memory-worker");
+    let home = &guard.path;
+    let mem = home.join("memories_v2");
+    let other = home.join("projects/memories_v2");
+    let logs = home.join("sessions/2026/12/25");
+    for dir in [&mem, &other, &logs] { fs::create_dir_all(dir).unwrap(); }
+    let id = Uuid::new_v4().to_string();
+    let mut body = json!({"hook_event_name":"UserPromptSubmit", "cwd":mem,
+        "session_id":id,"turn_id":"turn-a","source":"desktop"});
+    let check = |v: &serde_json::Value, want: &str| {
+        assert_eq!(run_readonly_origin_in_child(home, &v.to_string()).as_deref(), Some(want));
+    };
+    let mut startup = body.clone();
+    startup["turn_id"] = serde_json::Value::Null;
+    startup["hook_event_name"] = json!("SessionStart");
+    check(&startup, "unverified_memories");
+    check(&body, "internal_maintenance");
+    body["source"] = json!("user");
+    check(&body, "user");
+    body["source"] = json!("cli");
+    body["cwd"] = json!(other);
+    check(&body, "user");
+    body["cwd"] = json!(mem);
+    body["source"] = serde_json::Value::Null;
+    check(&body, "internal_maintenance");
+    body["hook_event_name"] = json!("PreToolUse");
+    check(&body, "internal_maintenance");
+    fs::write(logs.join(format!("rollout-test-{id}.jsonl")), "").unwrap();
+    check(&body, "user");
+    body["hook_event_name"] = json!("UserPromptSubmit");
+    check(&body, "user");
+    body["source"] = json!("desktop");
+    body["session_source"] = json!("memory_consolidation");
+    check(&body, "internal_maintenance");
+}
