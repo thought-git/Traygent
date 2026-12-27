@@ -36,6 +36,8 @@ try
     var plugin = Directory.CreateDirectory(Path.Combine(dsh,"node_modules","dsh-traygent")).FullName;
     File.WriteAllText(Path.Combine(plugin,"package.json"),"{}");
     Check(ds, "configured");
+    File.WriteAllText(Path.Combine(dsh,"cordis.yml"),"# dsh profile root\n[]\n");
+    Check(ds, "configured");
     File.WriteAllText(Path.Combine(dsh,"cordis.patch.yml"),"- name: other-plugin\n  config:\n    disabled: true\n- name: dsh-traygent\n  config:\n    enabled: true\n");
     Check(ds, "configured");
     File.WriteAllText(Path.Combine(dsh,"cordis.patch.yml"),"- name: dsh-traygent\n  config:\n    enabled: false\n");

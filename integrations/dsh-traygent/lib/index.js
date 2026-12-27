@@ -293,7 +293,11 @@ export function apply(ctx, config = {}) {
               if (target.parent && typeof ctx.subagents?.interrupt === 'function') {
                 result = ctx.subagents.interrupt(target.sid, { kind: 'user', parentSessionId: target.parent });
               } else if (typeof liveAgent.cancel === 'function') {
-                result = liveAgent.cancel('user', { keepInbox: true });
+                try {
+                  result = liveAgent.cancel({ kind: 'user', keepInbox: true });
+                } catch {
+                  result = liveAgent.cancel('user', { keepInbox: true });
+                }
               } else return ack('unavailable');
               Promise.resolve(result).then(v => ack(v === false ? 'unavailable' : 'requested'), () => ack('unavailable'));
             } catch { ack('unavailable'); }
@@ -316,6 +320,9 @@ export function apply(ctx, config = {}) {
 
   const disposers = [];
 
+  const globalOpts = { global: true };
+  const prependGlobalOpts = { prepend: true, global: true };
+
   try {
     disposers.push(
       ctx.on('subagent/start', (info) => {
@@ -331,7 +338,7 @@ export function apply(ctx, config = {}) {
         if (!alreadyActive) {
           fireObserve({hook_event_name: 'SessionStart', session_id: sid, traygent_turn: token, project_label: sessionTitles.get(sid) || 'Subagent'});
         }
-      })
+      }, globalOpts)
     );
   } catch {}
   try {
@@ -344,7 +351,7 @@ export function apply(ctx, config = {}) {
         if (endedSubagents.has(sid)) return;
         endedSubagents.add(sid);
         fireObserve({hook_event_name: 'Stop', session_id: sid, reason: 'NO_TOOL_CALL'});
-      })
+      }, globalOpts)
     );
   } catch {}
 
@@ -490,10 +497,10 @@ export function apply(ctx, config = {}) {
           })();
         }
       } catch {}
-    })
+    }, globalOpts)
   );
 
-  // 2. Native tool approval waterfall (prepend=true so Traygent receives approval before DSH UI)
+  // 2. Native tool approval waterfall (prepend + global so Traygent intercepts before DSH UI on Cordis 4.3+)
   disposers.push(
     ctx.on(
       'approval/request',
@@ -545,7 +552,7 @@ export function apply(ctx, config = {}) {
         // Delegate / ask / timeout / offline -> fall through seamlessly to DSH native UI.
         return next();
       },
-      true
+      prependGlobalOpts
     )
   );
 
@@ -626,7 +633,7 @@ export function apply(ctx, config = {}) {
         delegatedQuestionCalls.add(callId);
         return next();
       },
-      true
+      prependGlobalOpts
     )
   );
 

@@ -191,7 +191,9 @@ internal static class BridgeProbe
                 // Top-level mapping key such as `plugins:` preceding list items
                 continue;
             }
-            else if (trimmed.StartsWith("---", StringComparison.Ordinal) || trimmed.StartsWith("...", StringComparison.Ordinal))
+            else if (trimmed.StartsWith("---", StringComparison.Ordinal)
+                || trimmed.StartsWith("...", StringComparison.Ordinal)
+                || trimmed is "[]" or "{}")
             {
                 continue;
             }
