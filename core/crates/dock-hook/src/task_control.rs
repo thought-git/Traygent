@@ -87,6 +87,7 @@ mod tests {
             termination_reason: None,
             fully_idle: None,
             quota: None,
+            session_origin: None,
             capabilities: Capabilities::default(),
         }
     }

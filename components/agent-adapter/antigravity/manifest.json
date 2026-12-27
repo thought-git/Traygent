@@ -3,10 +3,36 @@
   "kind": "agent-adapter",
   "id": "antigravity",
   "display_name": "Antigravity",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "author": "Traygent Official",
   "trust_tier": "official",
   "description": "Google Antigravity PreToolUse / PostToolUse / Stop bridge component",
+  "usage_guide": {
+    "zh-CN": "1. 安装后重启 Antigravity 自动加载独立插件。\n2. 支持高风险命令/文件操作浮窗审批、交互式提问与任务完成提醒。\n3. 如需拦截 MCP 与文件编辑审查，可在「设置 → 常规」中开启 Antigravity 严格拦截。",
+    "en-US": "1. Restart Antigravity after installation to load the standalone plugin.\n2. Supports flyout approval for high-risk commands/file ops, interactive questions, and turn completion alerts.\n3. Enable 'Antigravity strict interception' in Settings to also route MCP and file edit reviews to the flyout.",
+    "de-DE": "Antigravity nach der Installation neu starten. Das Fenster zeigt Freigaben für riskante Befehle und Dateien, Fragen und Abschlussmeldungen. Für MCP und Bearbeitungen die strikte Prüfung aktivieren.",
+    "es-ES": "Reinicia Antigravity tras instalar. El panel admite autorizaciones de comandos y archivos de riesgo, preguntas y avisos de fin. Activa la revisión estricta para MCP y ediciones.",
+    "fr-FR": "Redémarrez Antigravity après installation. Le panneau gère commandes et fichiers à risque, questions et avis de fin. Activez le contrôle strict pour MCP et les modifications.",
+    "it-IT": "Riavvia Antigravity dopo l’installazione. Il pannello gestisce comandi e file a rischio, domande e avvisi di fine turno. Attiva il controllo rigoroso per MCP e modifiche.",
+    "pt-BR": "Reinicie o Antigravity após instalar. O painel aceita aprovações de comandos e arquivos de risco, perguntas e alertas de conclusão. Ative a revisão estrita para MCP e edições.",
+    "ru-RU": "После установки перезапустите Antigravity. Панель поддерживает проверку опасных команд и файлов, вопросы и уведомления о завершении. Включите строгий режим для MCP и правок.",
+    "ja-JP": "導入後に Antigravity を再起動してください。危険なコマンドやファイル操作の承認、質問、完了通知に対応します。MCP と編集の審査には厳格モードを有効にします。",
+    "ko-KR": "설치 후 Antigravity를 다시 시작하세요. 위험한 명령과 파일 작업 승인, 질문 및 완료 알림을 지원합니다. MCP와 편집을 검토하려면 엄격 모드를 켜세요.",
+    "zh-TW": "安裝後重新啟動 Antigravity。浮動視窗支援高風險命令與檔案操作核准、互動問答和完成通知。若要審核 MCP 與編輯操作，請啟用嚴格攔截。"
+  },
+  "limitations": {
+    "zh-CN": "• 暂不支持深度链接定位到指定对话线程，点击跳转仅唤起 Antigravity 主窗口。\n• 当宿主处于「自动」权限模式且未开启严格拦截时，部分内置放行操作不会触发浮窗审查。\n• 暂不提供官方额度查询接口。",
+    "en-US": "• Deep-linking to a specific conversation thread is not supported; jump focuses the main Antigravity window.\n• In host 'Auto' permission mode without strict interception, some auto-allowed reviews may bypass the flyout.\n• No official quota query API is available.",
+    "de-DE": "Der Sprung öffnet nur das Hauptfenster. Im Automatikmodus können Freigaben ohne strikte Prüfung entfallen. Keine offizielle Kontingent-API.",
+    "es-ES": "El salto abre la ventana principal. El modo automático puede omitir revisiones sin control estricto. No hay API oficial de cuota.",
+    "fr-FR": "Le raccourci ouvre la fenêtre principale. Le mode automatique peut omettre des validations sans contrôle strict. Aucune API officielle de quota.",
+    "it-IT": "Si apre solo la finestra principale. In automatico alcuni controlli possono essere saltati senza verifica rigorosa. Nessuna API ufficiale per la quota.",
+    "pt-BR": "O atalho abre a janela principal. No modo automático, algumas revisões podem ser ignoradas sem controle estrito. Não há API oficial de cota.",
+    "ru-RU": "Переход открывает главное окно. Без строгого режима автоматические разрешения могут обходить панель. Нет официального API квоты.",
+    "ja-JP": "移動先はメイン画面です。自動許可時は厳格モードがないと審査を省略する場合があります。公式の使用枠 API はありません。",
+    "ko-KR": "기본 창으로만 이동합니다. 자동 모드에서는 엄격 모드를 끄면 승인이 생략될 수 있습니다. 공식 한도 API는 없습니다.",
+    "zh-TW": "僅能跳至主視窗。自動授權且未啟用嚴格攔截時，部分操作可能略過審核。沒有官方額度查詢 API。"
+  },
   "min_core_version": "0.1.0",
   "protocol_version": 1,
   "tested_host_versions": "Antigravity Desktop 2.x",
@@ -43,7 +69,9 @@
     }
   },
   "window_match": {
-    "process_names": ["Antigravity.exe"],
+    "process_names": [
+      "Antigravity.exe"
+    ],
     "path_bonus_keywords": [],
     "wake_uri": "antigravity://",
     "supports_thread_deeplink": false

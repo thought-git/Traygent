@@ -76,16 +76,39 @@ public sealed partial class QuickFlyoutWindow : Window
     private string? _armedAutoApproveSessionKey;
     private int _autoApproveArmVersion;
 
-    public QuickFlyoutWindow(DockStore store, HubPipeClient pipe, HubActions actions)
+    private readonly bool _preview;
+    public QuickFlyoutWindow(DockStore store, HubPipeClient pipe, HubActions actions, bool preview = false)
     {
+        _preview = preview;
         InitializeComponent();
         // Establish a valid range before subscribing. Initial coercion must not save preferences.
         AppearanceZoomSlider.Value = 100;
         AppearanceZoomSlider.Minimum = 100;
         AppearanceZoomSlider.ValueChanged += AppearanceZoomSlider_ValueChanged;
         _store = store;
+        _insightTimer.Tick += (_, _) =>
+        {
+            foreach (var update in _insightUpdates) update();
+        };
         _pipe = pipe;
         _actions = actions;
+        SessionSearch.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) =>
+        {
+            EnterTextInputMode();
+            SessionSearch.Focus(FocusState.Programmatic);
+        }), handledEventsToo: true);
+        SessionSearch.GotFocus += (_, _) => EnterTextInputMode();
+        SessionSearch.LostFocus += (_, _) => DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_store.FlyoutVisible && Content?.XamlRoot is not null &&
+                FocusManager.GetFocusedElement(Content.XamlRoot) is not TextBox)
+                ExitTextInputMode(restoreTaskbarHold: true);
+        });
+        SessionSearch.TextChanged += (_, _) =>
+        {
+            if (!_syncingSessionTools && _store.FlyoutVisible) RefreshUi();
+        };
+        LowQuotaFilter.Click += (_, _) => RefreshUi();
         _mouseHookProc = OnLowLevelMouse;
         _keyboardHookProc = OnLowLevelKeyboard;
         _subclassWndProc = FlyoutWndProc;
@@ -100,6 +123,11 @@ public sealed partial class QuickFlyoutWindow : Window
         var iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "Traygent.ico");
         if (File.Exists(iconPath)) _appWindow.SetIcon(iconPath);
 
+        if (_preview)
+        {
+            _store.StateChanged += RefreshUi;
+            return;
+        }
         if (_appWindow.Presenter is OverlappedPresenter presenter)
         {
             presenter.IsResizable = false;
@@ -129,6 +157,7 @@ public sealed partial class QuickFlyoutWindow : Window
         if (!force && _appliedLocale == locale) return;
         _appliedLocale = locale;
 
+        UpdatePinLabel();
         ToolTipService.SetToolTip(SoundPanelToggle, Loc.T("tooltip.sound"));
         ToolTipService.SetToolTip(DndToggle, Loc.T("tooltip.dnd"));
         ToolTipService.SetToolTip(PrivacyToggle, Loc.T("tooltip.privacy"));
@@ -164,6 +193,7 @@ public sealed partial class QuickFlyoutWindow : Window
         SettingsThemeLabel.Text = Loc.T("settings.theme_label");
         SettingsLanguageLabel.Text = Loc.T("settings.language_label");
         SettingsFontLabel.Text = Loc.T("settings.font_label");
+        SettingsCapsuleModeLabel.Text = Loc.T("settings.capsule_mode_label");
         ChangeCustomFontLabel.Text = Loc.T("settings.font_change");
         SettingsNotificationsTitle.Text = Loc.T("settings.section_notifications");
         SettingsSoundCheck.Content = Loc.T("sound.action_label");
@@ -178,6 +208,8 @@ public sealed partial class QuickFlyoutWindow : Window
         SettingsAutoStartSub.Text = Loc.T("settings.autostart_sub");
         SettingsHideTrayTitle.Text = Loc.T("settings.hide_tray_title");
         SettingsHideTraySub.Text = Loc.T("settings.hide_tray_sub");
+        SettingsShowBgTasksTitle.Text = Loc.T("settings.show_bg_tasks_title");
+        SettingsShowBgTasksSub.Text = Loc.T("settings.show_bg_tasks_sub");
         SettingsAgStrictTitle.Text = Loc.T("settings.ag_strict_title");
         SettingsAgStrictSub.Text = Loc.T("settings.ag_strict_sub");
         SettingsSkipAckTitle.Text = Loc.T("settings.skip_ack_title");
@@ -206,6 +238,7 @@ public sealed partial class QuickFlyoutWindow : Window
         AlertActionOnlyLabel.Text = Loc.T("alert.preset_action_sound");
 
         ApplyComponentsLocalization();
+        ApplyDiagnosticsLocalization();
         ApplyAppearanceLocalization();
     }
 
@@ -563,9 +596,19 @@ public sealed partial class QuickFlyoutWindow : Window
 
     public void HideFlyout(bool restorePreviousForeground = false)
     {
+        if (_preview) { Close(); return; }
         ExitTextInputMode(restoreTaskbarHold: false);
         UninstallFlyoutInputHooks();
+        _insightTimer.Stop();
+        _insightUpdates.Clear();
         _store.FlyoutVisible = false;
+        PinToggle.IsChecked = false;
+        UpdatePinLabel();
+        if (ProjectFilter.SelectedIndex > 0) ProjectFilter.SelectedIndex = 0;
+        _openDetails = null;
+        FilterToggle.IsChecked = QuotaToggle.IsChecked = false;
+        LowQuotaFilter.IsChecked = false;
+        SessionSearch.Text = "";
         _store.SetListFrozen(false);
         _reviewTarget = null;
         _reviewChallenge = null;
@@ -582,8 +625,33 @@ public sealed partial class QuickFlyoutWindow : Window
         }
     }
 
+    private bool IsPinned => PinToggle.IsChecked == true;
+
+    private void UpdatePinLabel()
+    {
+        var label = Loc.T(IsPinned ? "tooltip.unpin_flyout" : "tooltip.pin_flyout");
+        PinIcon.Glyph = IsPinned ? "\uE77A" : "\uE718";
+        ToolTipService.SetToolTip(PinToggle, label);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(PinToggle, label);
+    }
+
+    private void PinToggle_Click(object sender, RoutedEventArgs e)
+    {
+        UpdatePinLabel();
+        if (_preview)
+        {
+            if (_appWindow.Presenter is OverlappedPresenter presenter)
+                presenter.IsAlwaysOnTop = IsPinned;
+            return;
+        }
+        // A pinned window only handles Escape locally, never in another app.
+        if (IsPinned) UninstallFlyoutInputHooks();
+        else if (_store.FlyoutVisible) InstallFlyoutInputHooks();
+    }
+
     private void InstallFlyoutInputHooks()
     {
+        if (IsPinned || _preview) return;
         var hMod = GetModuleHandleW(null);
         if (_mouseHook == 0)
         {
@@ -620,7 +688,7 @@ public sealed partial class QuickFlyoutWindow : Window
                 var pt = info.pt;
                 if (!IsPointInWindow(_hwnd, pt) && !IsPointInWindow(_capsuleHwnd, pt))
                 {
-                    DispatcherQueue.TryEnqueue(() => HideFlyout());
+                    DispatcherQueue.TryEnqueue(() => { if (!IsPinned) HideFlyout(); });
                 }
             }
         }
@@ -634,7 +702,7 @@ public sealed partial class QuickFlyoutWindow : Window
             var vk = Marshal.ReadInt32(lParam);
             if (vk == VK_ESCAPE)
             {
-                DispatcherQueue.TryEnqueue(HandleEscapePressed);
+                DispatcherQueue.TryEnqueue(() => { if (!IsPinned) HandleEscapePressed(); });
             }
         }
         return CallNextHookEx(_keyboardHook, nCode, wParam, lParam);
@@ -643,7 +711,11 @@ public sealed partial class QuickFlyoutWindow : Window
     private void HandleEscapePressed()
     {
         if (!_store.FlyoutVisible) return;
-        if (ComponentsView.Visibility == Visibility.Visible)
+        if (DiagnosticsView.Visibility == Visibility.Visible)
+        {
+            BackFromDiagnostics_Click(this, new RoutedEventArgs());
+        }
+        else if (ComponentsView.Visibility == Visibility.Visible)
         {
             if (_componentsReturnToMain) ShowMainSubView();
             else ShowSettingsSubView();
@@ -677,7 +749,7 @@ public sealed partial class QuickFlyoutWindow : Window
 
     private void OnWindowActivated(object sender, WindowActivatedEventArgs args)
     {
-        if (!_store.FlyoutVisible || _dialogOpen) return;
+        if (!_store.FlyoutVisible || _dialogOpen || IsPinned) return;
 
         if (args.WindowActivationState != WindowActivationState.Deactivated)
         {
@@ -741,13 +813,15 @@ public sealed partial class QuickFlyoutWindow : Window
             ? Windows.UI.Color.FromArgb(32, 81, 213, 148)
             : Windows.UI.Color.FromArgb(36, 255, 160, 67));
 
-        RenderQuickLaunchBar();
+        if (!_preview) RenderQuickLaunchBar();
 
         var approvals = _store.Approvals;
-        var sessions = _store.Sessions;
-        var waitingSessions = sessions.Where(s => s.State == "waiting" && s.PendingCount == 0).ToList();
+        var allSessions = _store.Sessions;
+        var bgSessions = allSessions.Where(DockStore.IsBackgroundSystemSession).ToList();
+        var sessions = allSessions.Where(s => !DockStore.IsBackgroundSystemSession(s)).ToList();
+        var waitingSessions = sessions.Where(s => s.State == "waiting" && s.PendingCount == 0 && !_store.IsSessionWaitingMaskedByAutoApprove(s)).ToList();
         var results = sessions.Where(s => s.State != "waiting" && (s.UnreadCompleted > 0 || s.UnreadErrors > 0 || s.State is "idle" or "error")).ToList();
-        var running = sessions.Where(s => s.State == "running").ToList();
+        var running = sessions.Where(s => s.State == "running" || _store.IsSessionWaitingMaskedByAutoApprove(s)).ToList();
 
         var totalAll = approvals.Count + sessions.Count;
         TabAll.Content = BuildCenteredTabLabel(totalAll > 0 ? $"{Loc.T("tab.all")} {totalAll}" : Loc.T("tab.all"));
@@ -766,7 +840,7 @@ public sealed partial class QuickFlyoutWindow : Window
             }
         }
 
-        if (_editingTextInput)
+        if (_editingTextInput && SessionSearch.FocusState == FocusState.Unfocused)
         {
             _refreshPendingAfterEdit = true;
             return;
@@ -782,6 +856,9 @@ public sealed partial class QuickFlyoutWindow : Window
             QueuedBanner.Visibility = Visibility.Collapsed;
         }
 
+        _insightUpdates.Clear();
+        RefreshQuotaPanel();
+        if (QuotaPanel.Visibility == Visibility.Visible) _insightUpdates.Add(RefreshQuotaPanel);
         CardsPanel.Children.Clear();
 
         if (_activeTab is "all" or "pending")
@@ -798,21 +875,32 @@ public sealed partial class QuickFlyoutWindow : Window
             }
         }
 
-        if (_activeTab is "all" or "results")
-        {
-            foreach (var s in results)
-            {
-                CardsPanel.Children.Add(BuildSessionCard(s));
-            }
-        }
+        var visible = new List<SessionViewDto>();
+        if (_activeTab is "all" or "results") visible.AddRange(results);
+        if (_activeTab is "all" or "running") visible.AddRange(running);
+        RenderSessionList(visible.Distinct().ToList(), sessions);
 
         if (_activeTab is "all" or "running")
         {
-            foreach (var s in running)
+            if (_store.ShowBackgroundSystemTasks && bgSessions.Count > 0)
             {
-                CardsPanel.Children.Add(BuildSessionCard(s));
+                CardsPanel.Children.Add(new TextBlock
+                {
+                    Text = $"{Loc.T("section.bg_system_tasks")} ({bgSessions.Count})",
+                    FontSize = 11.5,
+                    FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                    Margin = new Thickness(4, 6, 4, 0),
+                    Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+                });
+                foreach (var bg in bgSessions)
+                {
+                    CardsPanel.Children.Add(BuildSessionCard(bg));
+                }
             }
         }
+
+        if (_insightUpdates.Count == 0) _insightTimer.Stop();
+        else if (!_insightTimer.IsEnabled) _insightTimer.Start();
 
         if (CardsPanel.Children.Count == 0)
         {
@@ -822,6 +910,135 @@ public sealed partial class QuickFlyoutWindow : Window
         if (SettingsView.Visibility == Visibility.Visible)
         {
             RefreshSettingsView();
+        }
+    }
+
+    private string? _openDetails;
+    private void FilterToggle_Click(object sender, RoutedEventArgs e) => RefreshUi();
+    private void SearchTasks_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        if (!_store.FlyoutVisible || MainView.Visibility != Visibility.Visible || _store.PrivacyMode ||
+            _store.Sessions.Count == 0 || (_editingTextInput && SessionSearch.FocusState == FocusState.Unfocused)) return;
+        args.Handled = true;
+        if (_activeTab == "pending") _activeTab = "all";
+        FilterToggle.IsChecked = true;
+        RefreshUi();
+        if (SessionTools.Visibility == Visibility.Visible && SessionSearch.Focus(FocusState.Keyboard))
+            SessionSearch.SelectAll();
+    }
+
+    private void ClearFilters_Click(object sender, RoutedEventArgs args)
+    {
+        _syncingSessionTools = true;
+        try
+        {
+            SessionSearch.Text = "";
+            LowQuotaFilter.IsChecked = false;
+            if (ProjectFilter.SelectedIndex > 0) ProjectFilter.SelectedIndex = 0;
+        }
+        finally { _syncingSessionTools = false; }
+        RefreshUi();
+    }
+
+    private bool _syncingSessionTools;
+
+    private static bool HasLowQuota(SessionViewDto s, ulong now)
+    {
+        var q = s.Quota;
+        if (q is null || !string.Equals(q.Kind, "subscription", StringComparison.OrdinalIgnoreCase)) return false;
+        bool Low(int? pct, ulong? reset) => pct is >= 0 and < 30 && (reset is null || reset.Value > now);
+        return Low(q.FiveHourRemainingPct, q.FiveHourResetsAt) || Low(q.WeeklyRemainingPct, q.WeeklyResetsAt);
+    }
+
+    private static bool MatchesTask(SessionViewDto s, string query)
+    {
+        bool Match(string? value) => value?.Contains(query, StringComparison.OrdinalIgnoreCase) == true;
+        return query.Length == 0 || Match(s.Agent) || Match(AgentDisplayName(s.Agent))
+            || Match(s.ProjectLabel) || Match(s.SessionId[..Math.Min(8, s.SessionId.Length)]);
+    }
+
+    private void SessionTools_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_syncingSessionTools && SessionTools?.Visibility == Visibility.Visible)
+            RefreshUi();
+    }
+
+    private void RenderSessionList(List<SessionViewDto> visible, List<SessionViewDto> sessions)
+    {
+        // Keep approvals and questions outside the filter. Never retain project names in privacy mode.
+        var projects = sessions.Select(s => s.ProjectLabel ?? "")
+            .Where(p => !_store.PrivacyMode && !string.IsNullOrWhiteSpace(p))
+            .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(p => p, StringComparer.OrdinalIgnoreCase).ToList();
+        var selected = ProjectFilter.SelectedIndex > 0 ? ProjectFilter.SelectedItem as string : null;
+        int layout = Math.Max(0, SessionLayout.SelectedIndex);
+        if (_store.PrivacyMode && layout == 3) layout = 0;
+        _syncingSessionTools = true;
+        try
+        {
+            var labels = new List<string> { Loc.T("view.default"), Loc.T("view.recent"), Loc.T("view.agent") };
+            if (!_store.PrivacyMode) labels.Add(Loc.T("view.project"));
+            if (!SessionLayout.Items.Cast<string>().SequenceEqual(labels))
+                SessionLayout.ItemsSource = labels;
+            SessionLayout.SelectedIndex = layout;
+            var index = projects.FindIndex(p => string.Equals(p, selected, StringComparison.OrdinalIgnoreCase));
+            projects.Insert(0, Loc.T("view.all_projects"));
+            if (!ProjectFilter.Items.Cast<string>().SequenceEqual(projects))
+                ProjectFilter.ItemsSource = projects;
+            ProjectFilter.SelectedIndex = index + 1;
+            ProjectFilter.Visibility = projects.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+            Grid.SetColumnSpan(SessionLayout, projects.Count > 1 ? 1 : 2);
+            Grid.SetColumn(SessionLayout, projects.Count > 1 ? 1 : 0);
+            if (_store.PrivacyMode && SessionSearch.Text.Length > 0) SessionSearch.Text = "";
+            SessionSearch.Visibility = _store.PrivacyMode ? Visibility.Collapsed : Visibility.Visible;
+            SessionSearch.PlaceholderText = Loc.T("view.search");
+            ToolTipService.SetToolTip(LowQuotaFilter, Loc.T("view.low_hint"));
+            var filtering = SessionSearch.Text.Length > 0 || ProjectFilter.SelectedIndex > 0 || LowQuotaFilter.IsChecked == true;
+            FilterToggle.Visibility = _activeTab != "pending" && (sessions.Count > 0 || filtering)
+                ? Visibility.Visible : Visibility.Collapsed;
+            ToolTipService.SetToolTip(FilterToggle, Loc.T(filtering ? "view.filtered" : "view.filters"));
+            ClearFilters.Visibility = filtering ? Visibility.Visible : Visibility.Collapsed;
+            ToolTipService.SetToolTip(ClearFilters, Loc.T("view.reset"));
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(ClearFilters, Loc.T("view.reset"));
+            FilterIcon.Glyph = filtering ? "\uEA86" : "\uE71C";
+            SessionTools.Visibility = FilterToggle.Visibility == Visibility.Visible && FilterToggle.IsChecked == true
+                ? Visibility.Visible : Visibility.Collapsed;
+        }
+        finally { _syncingSessionTools = false; }
+
+        if (_activeTab == "pending") return;
+        var total = visible.Count;
+        var query = SessionSearch.Text.Trim();
+        if (ProjectFilter.SelectedIndex > 0)
+            visible.RemoveAll(s => !string.Equals(s.ProjectLabel, selected, StringComparison.OrdinalIgnoreCase));
+        if (query.Length > 0) visible.RemoveAll(s => !MatchesTask(s, query));
+        var now = (ulong)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var lowCount = visible.Count(s => HasLowQuota(s, now));
+        LowQuotaFilter.Content = Loc.F("view.low", lowCount);
+        if (LowQuotaFilter.IsChecked == true) visible.RemoveAll(s => !HasLowQuota(s, now));
+        TaskMatchCount.Text = $"{visible.Count}/{total}";
+        ToolTipService.SetToolTip(TaskMatchCount, Loc.F("view.summary", visible.Count, total,
+            visible.Count(s => s.State == "running" || _store.IsSessionWaitingMaskedByAutoApprove(s)),
+            visible.Count(s => s.State == "error" || s.UnreadErrors > 0)));
+        if (visible.Count == 0 && (query.Length > 0 || ProjectFilter.SelectedIndex > 0 || LowQuotaFilter.IsChecked == true))
+        {
+            CardsPanel.Children.Add(new TextBlock { Text = Loc.T("view.no_match"),
+                TextWrapping = TextWrapping.Wrap, Margin = new Thickness(4, 6, 4, 6) });
+            return;
+        }
+        if (layout != 0) visible = visible.OrderByDescending(s => s.UpdatedTickMs).ToList();
+        if (layout < 2)
+        {
+            foreach (var session in visible) CardsPanel.Children.Add(BuildSessionCard(session));
+            return;
+        }
+        foreach (var group in visible.GroupBy(s => layout == 2 ? AgentDisplayName(s.Agent)
+                     : string.IsNullOrWhiteSpace(s.ProjectLabel) ? Loc.T("view.unknown") : s.ProjectLabel,
+                     StringComparer.OrdinalIgnoreCase))
+        {
+            CardsPanel.Children.Add(new TextBlock { Text = $"{group.Key}  ({group.Count()})",
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, FontSize = 12,
+                TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(4, 6, 4, 0) });
+            foreach (var session in group) CardsPanel.Children.Add(BuildSessionCard(session));
         }
     }
 
@@ -1408,7 +1625,7 @@ public sealed partial class QuickFlyoutWindow : Window
         if (focused)
         {
             _prevForegroundHwnd = 0;
-            HideFlyout();
+            if (!IsPinned) HideFlyout();
         }
         else
         {
@@ -1461,7 +1678,7 @@ public sealed partial class QuickFlyoutWindow : Window
         }
         else
         {
-            reply = "用户已在 Traygent 中直接完成选择与回复（请直接采纳以下答复继续执行，不要再次调用 ask_question 重复提问）：\n"
+            reply = Loc.T("card.reply_prefix") + "\n"
                 + string.Join("\n", lines);
         }
         await SubmitDecisionAsync(ap, "deny_once", customReason: reply);
@@ -1520,7 +1737,7 @@ public sealed partial class QuickFlyoutWindow : Window
             if (focused)
             {
                 _prevForegroundHwnd = 0;
-                HideFlyout();
+                if (!IsPinned) HideFlyout();
             }
             else
             {
@@ -1660,28 +1877,29 @@ public sealed partial class QuickFlyoutWindow : Window
 
     private UIElement BuildSessionCard(SessionViewDto s)
     {
-        var hasManualApproval = _store.Approvals.Any(a =>
-            string.Equals(a.Agent, s.Agent, StringComparison.OrdinalIgnoreCase) &&
-            string.Equals(a.SessionId, s.SessionId, StringComparison.OrdinalIgnoreCase));
-        var isAutoApprovingWaiting = s.State == "waiting" && s.PendingCount > 0
-            && _store.IsSessionAutoApproveEnabled(s.Agent, s.SessionId) && !hasManualApproval;
+        var isBgTask = DockStore.IsBackgroundSystemSession(s);
+        var isAutoApprovingWaiting = _store.IsSessionWaitingMaskedByAutoApprove(s);
         var isWaiting = s.State == "waiting" && !isAutoApprovingWaiting;
         var isErr = s.State == "error" || s.UnreadErrors > 0;
         var isDone = !isWaiting && (s.UnreadCompleted > 0 || s.State == "idle");
-        var statusColor = isWaiting
-            ? Windows.UI.Color.FromArgb(255, 246, 187, 82)
-            : isErr
-                ? Windows.UI.Color.FromArgb(255, 232, 90, 99)
-                : isDone
-                    ? Windows.UI.Color.FromArgb(255, 81, 213, 148)
-                    : Windows.UI.Color.FromArgb(255, 96, 180, 255);
-        var statusLabel = isWaiting
-            ? Loc.T("badge.waiting")
-            : isErr
-                ? Loc.T("badge.error")
-                : isDone
-                    ? Loc.T("badge.done")
-                    : Loc.T("badge.running");
+        var statusColor = isBgTask
+            ? Windows.UI.Color.FromArgb(255, 148, 163, 184)
+            : isWaiting
+                ? Windows.UI.Color.FromArgb(255, 246, 187, 82)
+                : isErr
+                    ? Windows.UI.Color.FromArgb(255, 232, 90, 99)
+                    : isDone
+                        ? Windows.UI.Color.FromArgb(255, 81, 213, 148)
+                        : Windows.UI.Color.FromArgb(255, 96, 180, 255);
+        var statusLabel = isBgTask
+            ? Loc.T("badge.bg_maintenance")
+            : isWaiting
+                ? Loc.T("badge.waiting")
+                : isErr
+                    ? Loc.T("badge.error")
+                    : isDone
+                        ? Loc.T("badge.done")
+                        : Loc.T("badge.running");
 
         var grid = new Grid { ColumnSpacing = 6 };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -1711,9 +1929,17 @@ public sealed partial class QuickFlyoutWindow : Window
         left.Children.Add(titleRow);
 
         var shortSid = s.SessionId.Length > 8 ? s.SessionId[..8] : s.SessionId;
-        var summaryText = string.IsNullOrWhiteSpace(s.LastActivitySummary)
+        var summaryText = _store.PrivacyMode
             ? statusLabel
-            : Loc.TranslateBackendText(s.LastActivitySummary);
+            : (string.IsNullOrWhiteSpace(s.LastActivitySummary)
+                ? statusLabel
+                : Loc.TranslateBackendText(s.LastActivitySummary));
+        var timingSuffix = FormatSessionTiming(s);
+        var unverifiedOrigin = string.Equals(s.SessionOrigin, "unverified_memories", StringComparison.OrdinalIgnoreCase);
+        var originTag = unverifiedOrigin ? $" · {Loc.T("badge.origin_unverified")}" : string.Empty;
+        var metaText = string.IsNullOrWhiteSpace(timingSuffix)
+            ? $"{AgentDisplayName(s.Agent)} · #{shortSid}{originTag} · {summaryText}"
+            : $"{AgentDisplayName(s.Agent)} · {timingSuffix}{originTag} · {summaryText}";
         var metaRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5 };
         metaRow.Children.Add(new Microsoft.UI.Xaml.Shapes.Ellipse
         {
@@ -1724,7 +1950,7 @@ public sealed partial class QuickFlyoutWindow : Window
         });
         metaRow.Children.Add(new TextBlock
         {
-            Text = $"{AgentDisplayName(s.Agent)} · #{shortSid} · {summaryText}",
+            Text = metaText,
             FontSize = 11,
             TextTrimming = TextTrimming.CharacterEllipsis,
             Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
@@ -1737,13 +1963,14 @@ public sealed partial class QuickFlyoutWindow : Window
         grid.Children.Add(badge);
 
         var focusBtn = BuildJumpIconButton(Loc.F("tooltip.switch_agent", AgentDisplayName(s.Agent)));
+        if (_preview) focusBtn.IsEnabled = false;
         focusBtn.Click += (_, _) =>
         {
             var (focused, msg) = Win32Shell.FocusAgentWindow(s.Agent, _store.PrivacyMode ? null : s.ProjectLabel, s.SessionId);
             if (focused)
             {
                 _prevForegroundHwnd = 0;
-                HideFlyout();
+                if (!IsPinned) HideFlyout();
             }
             else
             {
@@ -1753,18 +1980,63 @@ public sealed partial class QuickFlyoutWindow : Window
         Grid.SetColumn(focusBtn, 2);
         grid.Children.Add(focusBtn);
 
-        var cardBody = new StackPanel { Spacing = 7 };
+        var cardBody = new StackPanel { Spacing = 5 };
         cardBody.Children.Add(grid);
-        var quotaRow = BuildQuotaRow(s.Quota);
-        if (quotaRow is not null)
+        var key = DockStore.BuildSessionAutoApproveKey(s.Agent, s.SessionId);
+        bool expanded = _openDetails == key;
+        var more = BuildJumpIconButton(Loc.T("view.details"));
+        more.Content = new FontIcon { Glyph = expanded ? "\uE70E" : "\uE70D", FontSize = 11 };
+        more.Click += (_, _) => { _openDetails = expanded ? null : key; RefreshUi(); };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(more, 3);
+        grid.Children.Add(more);
+        if (!isBgTask) AddActivityDetails(cardBody, grid, s, summaryText, expanded);
+        if (expanded || s.Quota?.Kind == "api_balance")
         {
-            cardBody.Children.Add(quotaRow);
+            var quotaRow = BuildQuotaRow(s.Quota);
+            if (quotaRow is not null) cardBody.Children.Add(quotaRow);
         }
-        cardBody.Children.Add(BuildSessionAutoApproveRow(s.Agent, s.SessionId));
-        if (s.State is "running" or "waiting" && s.PendingCount == 0)
+        // An active or armed approval rule must remain visible even on a collapsed card.
+        if (!_preview && (expanded || _store.IsSessionAutoApproveEnabled(s.Agent, s.SessionId)
+            || string.Equals(_armedAutoApproveSessionKey, key, StringComparison.OrdinalIgnoreCase)))
+            cardBody.Children.Add(BuildSessionAutoApproveRow(s.Agent, s.SessionId));
+        if (!_preview && expanded && s.State is ("running" or "waiting") && s.PendingCount == 0)
             cardBody.Children.Add(StopButton(s));
 
         return WrapFluentCard(cardBody, (isErr || isWaiting) ? statusColor : null);
+    }
+
+    private readonly DispatcherTimer _insightTimer = new() { Interval = TimeSpan.FromSeconds(15) };
+    private readonly List<Action> _insightUpdates = new();
+
+    private void AddActivityDetails(StackPanel card, Grid header, SessionViewDto session, string summary, bool expanded)
+    {
+        var line = new TextBlock { FontSize = 11, TextWrapping = TextWrapping.Wrap };
+        void Update()
+        {
+            var age = SessionInsights.Age(session, Environment.TickCount64);
+            line.Visibility = age.HasValue && (expanded || SessionInsights.NeedsCheck(session, age, _store.IsConnected))
+                ? Visibility.Visible : Visibility.Collapsed;
+            if (age.HasValue)
+            {
+                var stamp = DateTimeOffset.UtcNow - age.Value;
+                var check = SessionInsights.NeedsCheck(session, age, _store.IsConnected);
+                line.Text = Loc.F("activity.last", FormatRelativeTime(stamp))
+                    + (check ? " · " + Loc.T("activity.check") : "");
+                line.Foreground = (Brush)Application.Current.Resources[check
+                    ? "SystemFillColorCautionBrush" : "TextFillColorSecondaryBrush"];
+                var details = stamp.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
+                if (!_store.PrivacyMode) details += "\n" + summary;
+                if (check) details += "\n" + Loc.T("activity.check_hint");
+                if (session.Quota?.TurnTotalTokens is > 0)
+                    details += "\n" + Loc.F("quota.last_usage_tokens", FormatCompactTokens(session.Quota.TurnTotalTokens.Value));
+                ToolTipService.SetToolTip(header, details);
+                ToolTipService.SetToolTip(line, details);
+            }
+        }
+        Update();
+        card.Children.Add(line);
+        _insightUpdates.Add(Update);
     }
 
     private static string FormatCompactTokens(ulong tokens)
@@ -1787,111 +2059,212 @@ public sealed partial class QuickFlyoutWindow : Window
         };
     }
 
-    private static UIElement? BuildQuotaRow(QuotaSnapshotDto? q)
+    private string FormatSessionTiming(SessionViewDto s)
     {
-        if (q is null) return null;
-
-        var parts = new List<string>();
-        var tooltipLines = new List<string>();
-        int? lowestPct = null;
-
-        // 1. Per-turn consumption (cost and/or tokens)
-        var hasTurnCost = !string.IsNullOrWhiteSpace(q.TurnCost);
-        var hasTurnTokens = q.TurnTotalTokens is > 0;
-        if (hasTurnCost && hasTurnTokens)
+        if (s.State is "running" or "waiting")
         {
-            parts.Add(Loc.F("quota.turn_cost_tokens",
-                FormatCurrencyAmount(q.Currency, q.TurnCost!),
-                FormatCompactTokens(q.TurnTotalTokens!.Value)));
-        }
-        else if (hasTurnCost)
-        {
-            parts.Add(Loc.F("quota.turn_cost", FormatCurrencyAmount(q.Currency, q.TurnCost!)));
-        }
-        else if (hasTurnTokens)
-        {
-            parts.Add(Loc.F("quota.turn_tokens", FormatCompactTokens(q.TurnTotalTokens!.Value)));
-        }
-
-        if (q.TurnInputTokens.HasValue || q.TurnOutputTokens.HasValue)
-        {
-            tooltipLines.Add(Loc.F("quota.turn_io_detail",
-                FormatCompactTokens(q.TurnInputTokens ?? 0),
-                FormatCompactTokens(q.TurnOutputTokens ?? 0)));
-        }
-
-        // 2. Remaining quota (subscription 5h/weekly or API balance)
-        if (string.Equals(q.Kind, "subscription", StringComparison.OrdinalIgnoreCase))
-        {
-            if (q.FiveHourRemainingPct.HasValue)
+            var startMs = _store.TryGetObservedTaskStartMs(s.Agent, s.SessionId, s.TurnId);
+            if (startMs.HasValue)
             {
-                var p = Math.Clamp(q.FiveHourRemainingPct.Value, 0, 100);
-                lowestPct = lowestPct.HasValue ? Math.Min(lowestPct.Value, p) : p;
-                parts.Add(Loc.F("quota.five_hour", p));
-                if (q.FiveHourResetsAt is > 0)
-                {
-                    var local = DateTimeOffset.FromUnixTimeSeconds((long)q.FiveHourResetsAt.Value).ToLocalTime();
-                    tooltipLines.Add(Loc.F("quota.five_hour_reset", local.ToString("MM-dd HH:mm")));
-                }
-            }
-            if (q.WeeklyRemainingPct.HasValue)
-            {
-                var p = Math.Clamp(q.WeeklyRemainingPct.Value, 0, 100);
-                lowestPct = lowestPct.HasValue ? Math.Min(lowestPct.Value, p) : p;
-                parts.Add(Loc.F("quota.weekly", p));
-                if (q.WeeklyResetsAt is > 0)
-                {
-                    var local = DateTimeOffset.FromUnixTimeSeconds((long)q.WeeklyResetsAt.Value).ToLocalTime();
-                    tooltipLines.Add(Loc.F("quota.weekly_reset", local.ToString("MM-dd HH:mm")));
-                }
+                var elapsedSec = Math.Max(0, (Environment.TickCount64 - startMs.Value) / 1000);
+                var ts = TimeSpan.FromSeconds(elapsedSec);
+                return ts.TotalHours >= 1
+                    ? $"{(int)ts.TotalHours}:{ts.Minutes:D2}:{ts.Seconds:D2}"
+                    : $"{ts.Minutes:D2}:{ts.Seconds:D2}";
             }
         }
-        else if (string.Equals(q.Kind, "api_balance", StringComparison.OrdinalIgnoreCase)
-            && !string.IsNullOrWhiteSpace(q.Balance))
+        return string.Empty;
+    }
+
+    private static string FormatResetCountdown(ulong resetUnixSec, out string exactTooltip)
+    {
+        var resetLocal = DateTimeOffset.FromUnixTimeSeconds((long)resetUnixSec).ToLocalTime();
+        exactTooltip = resetLocal.ToString("yyyy-MM-dd HH:mm");
+        var remaining = resetLocal - DateTimeOffset.Now;
+        if (remaining.TotalSeconds <= 0)
         {
-            parts.Add(Loc.F("quota.balance", FormatCurrencyAmount(q.Currency, q.Balance!)));
+            return Loc.T("quota.awaiting_refresh");
         }
+        if (remaining.TotalHours < 24)
+        {
+            var h = (int)remaining.TotalHours;
+            var m = remaining.Minutes;
+            return h > 0
+                ? Loc.F("quota.reset_in_hm", h, m)
+                : Loc.F("quota.reset_in_m", Math.Max(1, m));
+        }
+        return Loc.F("quota.reset_at_short", resetLocal.ToString("MM-dd HH:mm"));
+    }
 
-        if (parts.Count == 0) return null;
-
-        var accent = lowestPct switch
+    private static UIElement BuildQuotaBarLine(string label, int rawPct, ulong? resetsAt, List<string> tooltipLines)
+    {
+        var pct = Math.Clamp(rawPct, 0, 100);
+        var color = pct switch
         {
             < 10 => Windows.UI.Color.FromArgb(255, 232, 90, 99),
             < 30 => Windows.UI.Color.FromArgb(255, 246, 187, 82),
             _ => Windows.UI.Color.FromArgb(255, 81, 213, 148)
         };
 
-        var row = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 6,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        row.Children.Add(new FontIcon
-        {
-            Glyph = "\uE9D9",
-            FontSize = 11,
-            Foreground = new SolidColorBrush(accent),
-            VerticalAlignment = VerticalAlignment.Center
-        });
+        var row = new Grid { ColumnSpacing = 6 };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(56) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
         row.Children.Add(new TextBlock
         {
-            Text = string.Join(" · ", parts),
-            FontSize = 11,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            TextLineBounds = TextLineBounds.Tight,
+            Text = label,
+            FontSize = 10.5,
             VerticalAlignment = VerticalAlignment.Center,
             Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
         });
 
+        // Visual progress track + proportional fill bar (0% renders empty track cleanly)
+        var trackGrid = new Grid
+        {
+            Height = 6,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        trackGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(pct, GridUnitType.Star) });
+        trackGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(100 - pct, GridUnitType.Star) });
+        var trackBg = new Border
+        {
+            CornerRadius = new CornerRadius(3),
+            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(34, 148, 163, 184))
+        };
+        Grid.SetColumnSpan(trackBg, 2);
+        trackGrid.Children.Add(trackBg);
+        if (pct > 0)
+        {
+            var fill = new Border
+            {
+                CornerRadius = new CornerRadius(3),
+                Background = new SolidColorBrush(color)
+            };
+            Grid.SetColumn(fill, 0);
+            trackGrid.Children.Add(fill);
+        }
+        Grid.SetColumn(trackGrid, 1);
+        row.Children.Add(trackGrid);
+
+        var pctPanel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
+        if (pct < 30)
+        {
+            pctPanel.Children.Add(new FontIcon
+            {
+                Glyph = "\uE7BA",
+                FontSize = 10,
+                Foreground = new SolidColorBrush(color),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+        }
+        pctPanel.Children.Add(new TextBlock
+        {
+            Text = $"{pct}%",
+            FontSize = 11,
+            FontWeight = pct < 10 ? Microsoft.UI.Text.FontWeights.Bold : Microsoft.UI.Text.FontWeights.SemiBold,
+            Foreground = pct < 30
+                ? new SolidColorBrush(color)
+                : (Brush)Application.Current.Resources["TextFillColorPrimaryBrush"],
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        Grid.SetColumn(pctPanel, 2);
+        row.Children.Add(pctPanel);
+
+        if (resetsAt is > 0)
+        {
+            var resetShort = FormatResetCountdown(resetsAt.Value, out var exact);
+            tooltipLines.Add($"{label}: {pct}% ({exact})");
+            var resetTb = new TextBlock
+            {
+                Text = resetShort,
+                FontSize = 10,
+                MaxWidth = 94,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center,
+                Foreground = (Brush)Application.Current.Resources["TextFillColorTertiaryBrush"]
+            };
+            Grid.SetColumn(resetTb, 3);
+            row.Children.Add(resetTb);
+        }
+
+        return row;
+    }
+
+    private static UIElement? BuildQuotaRow(QuotaSnapshotDto? q)
+    {
+        if (q is null) return null;
+
+        var lines = new List<UIElement>();
+        var tooltipLines = new List<string>();
+
+
+        // Subscription quotas live in the shared header.
+        if (string.Equals(q.Kind, "api_balance", StringComparison.OrdinalIgnoreCase)
+            && !string.IsNullOrWhiteSpace(q.Balance))
+        {
+            // API balance: display currency + amount without fabricating percentages
+            var balRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+            balRow.Children.Add(new FontIcon
+            {
+                Glyph = "\uE9D9",
+                FontSize = 11,
+                Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 81, 213, 148)),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            balRow.Children.Add(new TextBlock
+            {
+                Text = Loc.F("quota.balance", FormatCurrencyAmount(q.Currency, q.Balance!)),
+                FontSize = 11,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                Foreground = (Brush)Application.Current.Resources["TextFillColorPrimaryBrush"],
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            lines.Add(balRow);
+        }
+
+        // 2. Latest call/turn usage (labeled honestly as last usage, not total account usage)
+        var usageParts = new List<string>();
+        if (!string.IsNullOrWhiteSpace(q.TurnCost))
+        {
+            usageParts.Add(Loc.F("quota.turn_cost", FormatCurrencyAmount(q.Currency, q.TurnCost!)));
+        }
+        if (q.TurnTotalTokens is > 0)
+        {
+            usageParts.Add(Loc.F("quota.last_usage_tokens", FormatCompactTokens(q.TurnTotalTokens.Value)));
+        }
+        if (q.TurnInputTokens.HasValue || q.TurnOutputTokens.HasValue)
+        {
+            tooltipLines.Add(Loc.F("quota.turn_io_detail",
+                FormatCompactTokens(q.TurnInputTokens ?? 0),
+                FormatCompactTokens(q.TurnOutputTokens ?? 0)));
+        }
+        if (usageParts.Count > 0)
+        {
+            lines.Add(new TextBlock
+            {
+                Text = string.Join(" · ", usageParts),
+                FontSize = 10.5,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+            });
+        }
+
+        if (lines.Count == 0) return null;
+
+        var accent = Windows.UI.Color.FromArgb(255, 81, 213, 148);
+        var stack = new StackPanel { Spacing = 5 };
+        foreach (var line in lines) stack.Children.Add(line);
+
         var box = new Border
         {
-            CornerRadius = new CornerRadius(6),
-            Padding = new Thickness(8, 4, 8, 4),
-            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(18, accent.R, accent.G, accent.B)),
-            BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(55, accent.R, accent.G, accent.B)),
+            CornerRadius = new CornerRadius(7),
+            Padding = new Thickness(9, 6, 9, 6),
+            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(14, accent.R, accent.G, accent.B)),
+            BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(48, accent.R, accent.G, accent.B)),
             BorderThickness = new Thickness(1),
-            Child = row
+            Child = stack
         };
         if (tooltipLines.Count > 0)
         {
@@ -2303,6 +2676,48 @@ public sealed partial class QuickFlyoutWindow : Window
         ConfirmHighRiskBtn.IsEnabled = _store.SkipHighRiskAck || ReviewAckCheck.IsChecked == true;
     }
 
+    private string _historyMode = "timeline";
+    private int _statsRangeDays = 7;
+    private List<HistoryRecordDto> _cachedHistoryRecords = [];
+
+    private void HistoryMode_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string mode } && mode != _historyMode)
+        {
+            _historyMode = mode;
+            UpdateHistoryTabsUi();
+            RenderHistoryContent();
+        }
+    }
+
+    private void StatsRange_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string daysStr } && int.TryParse(daysStr, out var days) && days != _statsRangeDays)
+        {
+            _statsRangeDays = days;
+            UpdateHistoryTabsUi();
+            RenderHistoryContent();
+        }
+    }
+
+    private void UpdateHistoryTabsUi()
+    {
+        var activeStyle = (Style)Application.Current.Resources["SegmentedTabActiveStyle"];
+        var normalStyle = (Style)Application.Current.Resources["SegmentedTabStyle"];
+        HistoryTabTimelineBtn.Style = _historyMode == "timeline" ? activeStyle : normalStyle;
+        HistoryTabStatsBtn.Style = _historyMode == "stats" ? activeStyle : normalStyle;
+        HistoryTabTimelineBtn.Content = BuildCenteredTabLabel(Loc.T("history.tab_timeline"));
+        HistoryTabStatsBtn.Content = BuildCenteredTabLabel(Loc.T("history.tab_stats"));
+
+        HistoryStatsFilterBar.Visibility = _historyMode == "stats" ? Visibility.Visible : Visibility.Collapsed;
+        StatsRangeTodayBtn.Style = _statsRangeDays == 1 ? activeStyle : normalStyle;
+        StatsRange7dBtn.Style = _statsRangeDays == 7 ? activeStyle : normalStyle;
+        StatsRange30dBtn.Style = _statsRangeDays == 30 ? activeStyle : normalStyle;
+        StatsRangeTodayBtn.Content = BuildCenteredTabLabel(Loc.T("history.range_today"));
+        StatsRange7dBtn.Content = BuildCenteredTabLabel(Loc.T("history.range_7d"));
+        StatsRange30dBtn.Content = BuildCenteredTabLabel(Loc.T("history.range_30d"));
+    }
+
     private async void OpenHistory_Click(object sender, RoutedEventArgs e)
     {
         DisarmClearHistory();
@@ -2314,16 +2729,29 @@ public sealed partial class QuickFlyoutWindow : Window
         AppearanceView.Visibility = Visibility.Collapsed;
         ColorPickerView.Visibility = Visibility.Collapsed;
         NoticeView.Visibility = Visibility.Collapsed;
+        DiagnosticsView.Visibility = Visibility.Collapsed;
         HistoryView.Visibility = Visibility.Visible;
+        UpdateHistoryTabsUi();
         HistoryScrollViewer.ChangeView(null, 0, null, disableAnimation: true);
         await LoadHistoryListAsync();
     }
 
     private async Task LoadHistoryListAsync()
     {
-        HistoryPanel.Children.Clear();
+        _cachedHistoryRecords = await _pipe.QueryHistoryAsync(300);
+        RenderHistoryContent();
+    }
 
-        var records = await _pipe.QueryHistoryAsync(80);
+    private void RenderHistoryContent()
+    {
+        HistoryPanel.Children.Clear();
+        if (_historyMode == "stats")
+        {
+            RenderHistoryStats();
+            return;
+        }
+
+        var records = _cachedHistoryRecords;
         if (records.Count == 0)
         {
             HistoryPanel.Children.Add(new TextBlock
@@ -2336,7 +2764,7 @@ public sealed partial class QuickFlyoutWindow : Window
             return;
         }
 
-        foreach (var r in records)
+        foreach (var r in records.Take(80))
         {
             var dt = DateTimeOffset.FromUnixTimeMilliseconds((long)r.TimestampUnixMs).ToLocalTime();
             var (outLabel, outColor) = FormatOutcome(r.Outcome);
@@ -2513,6 +2941,7 @@ public sealed partial class QuickFlyoutWindow : Window
         AppearanceView.Visibility = Visibility.Collapsed;
         ColorPickerView.Visibility = Visibility.Collapsed;
         NoticeView.Visibility = Visibility.Collapsed;
+        DiagnosticsView.Visibility = Visibility.Collapsed;
         MainView.Visibility = Visibility.Visible;
         if (_store.FlyoutVisible && _store.HasUnreadResults())
         {
@@ -2521,7 +2950,7 @@ public sealed partial class QuickFlyoutWindow : Window
         }
     }
 
-    private void ShowSettingsSubView()
+    private void ShowSettingsSubView(double preserveScrollOffset = 0)
     {
         DisarmClearHistory();
         MainView.Visibility = Visibility.Collapsed;
@@ -2532,10 +2961,12 @@ public sealed partial class QuickFlyoutWindow : Window
         AppearanceView.Visibility = Visibility.Collapsed;
         ColorPickerView.Visibility = Visibility.Collapsed;
         NoticeView.Visibility = Visibility.Collapsed;
+        DiagnosticsView.Visibility = Visibility.Collapsed;
         SettingsView.Visibility = Visibility.Visible;
         RefreshSettingsView();
-        SettingsScrollViewer.ChangeView(null, 0, null, disableAnimation: true);
-        DispatcherQueue.TryEnqueue(() => SettingsScrollViewer.ChangeView(null, 0, null, disableAnimation: true));
+        var targetOffset = Math.Max(0, preserveScrollOffset);
+        SettingsScrollViewer.ChangeView(null, targetOffset, null, disableAnimation: true);
+        DispatcherQueue.TryEnqueue(() => SettingsScrollViewer.ChangeView(null, targetOffset, null, disableAnimation: true));
     }
 
     private void ShowAlertSettingsSubView()
@@ -2549,6 +2980,7 @@ public sealed partial class QuickFlyoutWindow : Window
         AppearanceView.Visibility = Visibility.Collapsed;
         ColorPickerView.Visibility = Visibility.Collapsed;
         NoticeView.Visibility = Visibility.Collapsed;
+        DiagnosticsView.Visibility = Visibility.Collapsed;
         AlertSettingsView.Visibility = Visibility.Visible;
         RefreshAlertSettingsView();
         AlertSettingsScrollViewer.ChangeView(null, 0, null, disableAnimation: true);
@@ -2773,6 +3205,13 @@ public sealed partial class QuickFlyoutWindow : Window
             FontImportBtn.Content = BuildCenteredTabLabel(Loc.T("settings.font_import"));
             FontSystemBtn.Content = BuildCenteredTabLabel(Loc.T("settings.font_system"));
 
+            CapsuleAutoBtn.Style = _store.CapsuleDisplayMode == "auto" ? activeStyle : normalStyle;
+            CapsuleExpandedBtn.Style = _store.CapsuleDisplayMode == "expanded" ? activeStyle : normalStyle;
+            CapsuleCompactBtn.Style = _store.CapsuleDisplayMode == "compact" ? activeStyle : normalStyle;
+            CapsuleAutoBtn.Content = BuildCenteredTabLabel(Loc.T("settings.capsule_auto"));
+            CapsuleExpandedBtn.Content = BuildCenteredTabLabel(Loc.T("settings.capsule_expanded"));
+            CapsuleCompactBtn.Content = BuildCenteredTabLabel(Loc.T("settings.capsule_compact"));
+
             var hasCustomFont = !string.IsNullOrWhiteSpace(_store.CustomFontName)
                 && !string.IsNullOrWhiteSpace(_store.CustomFontPath)
                 && File.Exists(_store.CustomFontPath);
@@ -2801,6 +3240,7 @@ public sealed partial class QuickFlyoutWindow : Window
             SettingsPrivacySwitch.IsOn = _store.PrivacyMode;
             SettingsAutoStartSwitch.IsOn = Win32Shell.IsAutoStartEnabled();
             SettingsHideTraySwitch.IsOn = _store.HideTrayIcon;
+            SettingsShowBgTasksSwitch.IsOn = _store.ShowBackgroundSystemTasks;
             var hasAntigravity = ComponentRegistry.GetAgent("antigravity") is not null;
             SettingsAgStrictSection.Visibility = hasAntigravity ? Visibility.Visible : Visibility.Collapsed;
             SettingsAgStrictSwitch.IsOn = _store.AntigravityStrictReview;
@@ -2821,7 +3261,8 @@ public sealed partial class QuickFlyoutWindow : Window
         for (var i = 0; i < bridges.Count; i++)
         {
             var b = bridges[i];
-            var (key, name, configured, running, detail) = (b.Key, b.Name, b.Configured, b.Running, b.Detail);
+            var (key, name) = (b.Key, b.Name);
+            var detail = ResolveBridgeDetail(b);
             if (i > 0)
             {
                 SettingsAgentsPanel.Children.Add(new Border
@@ -2831,8 +3272,9 @@ public sealed partial class QuickFlyoutWindow : Window
                 });
             }
 
-            var row = new Grid { ColumnSpacing = 8 };
+            var row = new Grid { ColumnSpacing = 6 };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
             var left = new StackPanel { Spacing = 2 };
@@ -2870,14 +3312,26 @@ public sealed partial class QuickFlyoutWindow : Window
             });
             row.Children.Add(left);
 
-            var (badgeText, badgeColor) = !configured
-                ? (Loc.T("badge.not_configured"), Windows.UI.Color.FromArgb(255, 246, 187, 82))
-                : running
-                    ? (Loc.T("badge.running"), Windows.UI.Color.FromArgb(255, 81, 213, 148))
-                    : (Loc.T("badge.configured_stopped"), Windows.UI.Color.FromArgb(255, 148, 163, 184));
+            var (badgeText, badgeColor) = BridgeBadge(b);
             var badge = BuildStatusBadge(badgeText, badgeColor);
             Grid.SetColumn(badge, 1);
             row.Children.Add(badge);
+
+            var diagBtn = new Button
+            {
+                Style = (Style)Application.Current.Resources["SubtleIconButtonStyle"],
+                Padding = new Thickness(6, 4, 6, 4),
+                Content = new TextBlock
+                {
+                    Text = Loc.T("diag.btn_short"),
+                    FontSize = 11,
+                    TextLineBounds = TextLineBounds.Tight
+                }
+            };
+            var agentId = key;
+            diagBtn.Click += (_, _) => ShowDiagnosticsSubView(returnTo: "settings", filterAgentId: agentId);
+            Grid.SetColumn(diagBtn, 2);
+            row.Children.Add(diagBtn);
 
             SettingsAgentsPanel.Children.Add(row);
         }
@@ -2912,6 +3366,15 @@ public sealed partial class QuickFlyoutWindow : Window
         {
             _store.SetFontPreset(preset);
             ApplyThemeAndFont();
+            RefreshSettingsView();
+        }
+    }
+
+    private void CapsuleDisplayMode_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string mode })
+        {
+            _store.SetCapsuleDisplayMode(mode);
             RefreshSettingsView();
         }
     }
@@ -3000,6 +3463,13 @@ public sealed partial class QuickFlyoutWindow : Window
     {
         if (_syncingSettings) return;
         _store.SetHideTrayIcon(SettingsHideTraySwitch.IsOn);
+    }
+
+    private void SettingsShowBgTasksSwitch_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_syncingSettings) return;
+        _store.SetShowBackgroundSystemTasks(SettingsShowBgTasksSwitch.IsOn);
+        RefreshUi();
     }
 
     private void SettingsAgStrictSwitch_Toggled(object sender, RoutedEventArgs e)
@@ -3154,6 +3624,152 @@ public sealed partial class QuickFlyoutWindow : Window
     private void RefreshAgents_Click(object sender, RoutedEventArgs e)
     {
         RefreshSettingsAgentsPanel();
+    }
+
+    private void RenderHistoryStats()
+    {
+        var cutoff = _statsRangeDays == 1
+            ? new DateTimeOffset(DateTime.Now.Date)
+            : DateTimeOffset.Now.AddDays(-_statsRangeDays);
+        var cutoffMs = (ulong)Math.Max(0, cutoff.ToUnixTimeMilliseconds());
+
+        // Deduplicate strictly by RecordId and filter by local time window
+        var unique = new Dictionary<string, HistoryRecordDto>(StringComparer.Ordinal);
+        foreach (var r in _cachedHistoryRecords)
+        {
+            if (r.TimestampUnixMs < cutoffMs) continue;
+            var key = string.IsNullOrWhiteSpace(r.RecordId)
+                ? $"{r.Agent}:{r.SessionTag}:{r.TimestampUnixMs}:{r.Outcome}"
+                : r.RecordId;
+            unique.TryAdd(key, r);
+        }
+
+        var list = unique.Values.ToList();
+        if (list.Count == 0)
+        {
+            HistoryPanel.Children.Add(new TextBlock
+            {
+                Text = Loc.T("history.stats_empty"),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(0, 44, 0, 0),
+                Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+            });
+            return;
+        }
+
+        var approved = list.Count(r => string.Equals(r.Outcome, "approved", StringComparison.OrdinalIgnoreCase));
+        var denied = list.Count(r => string.Equals(r.Outcome, "denied", StringComparison.OrdinalIgnoreCase));
+        var failed = list.Count(r => string.Equals(r.Outcome, "expired", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(r.Outcome, "error", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(r.Outcome, "failed", StringComparison.OrdinalIgnoreCase));
+        var withDur = list.Where(r => r.DurationMs > 0).ToList();
+        var avgSec = withDur.Count > 0 ? withDur.Average(r => (double)r.DurationMs) / 1000.0 : 0.0;
+
+        // Overview summary card
+        var sumGrid = new Grid { ColumnSpacing = 8 };
+        sumGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        sumGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        sumGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        sumGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        UIElement MakeMetric(string val, string lbl, Windows.UI.Color? col = null)
+        {
+            var sp = new StackPanel { Spacing = 2, HorizontalAlignment = HorizontalAlignment.Center };
+            sp.Children.Add(new TextBlock
+            {
+                Text = val,
+                FontSize = 15,
+                FontWeight = Microsoft.UI.Text.FontWeights.Bold,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Foreground = col.HasValue
+                    ? new SolidColorBrush(col.Value)
+                    : (Brush)Application.Current.Resources["TextFillColorPrimaryBrush"]
+            });
+            sp.Children.Add(new TextBlock
+            {
+                Text = lbl,
+                FontSize = 10.5,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+            });
+            return sp;
+        }
+
+        var m0 = MakeMetric(list.Count.ToString(), Loc.T("history.stats_total"));
+        var m1 = MakeMetric(approved.ToString(), Loc.T("history.stats_approved"), Windows.UI.Color.FromArgb(255, 81, 213, 148));
+        var m2 = MakeMetric(denied.ToString(), Loc.T("history.stats_denied"), Windows.UI.Color.FromArgb(255, 232, 90, 99));
+        var m3 = MakeMetric(failed.ToString(), Loc.T("history.stats_other"), Windows.UI.Color.FromArgb(255, 246, 187, 82));
+        Grid.SetColumn((FrameworkElement)m0, 0);
+        Grid.SetColumn((FrameworkElement)m1, 1);
+        Grid.SetColumn((FrameworkElement)m2, 2);
+        Grid.SetColumn((FrameworkElement)m3, 3);
+        sumGrid.Children.Add(m0);
+        sumGrid.Children.Add(m1);
+        sumGrid.Children.Add(m2);
+        sumGrid.Children.Add(m3);
+
+        var summaryBody = new StackPanel { Spacing = 8 };
+        summaryBody.Children.Add(sumGrid);
+        if (withDur.Count > 0)
+        {
+            summaryBody.Children.Add(new TextBlock
+            {
+                Text = Loc.F("history.stats_avg_dur", $"{avgSec:0.0}s", withDur.Count, list.Count),
+                FontSize = 11,
+                TextAlignment = TextAlignment.Center,
+                Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+            });
+        }
+        HistoryPanel.Children.Add(WrapFluentCard(summaryBody, null));
+
+        // Per-Agent breakdown
+        foreach (var grp in list.GroupBy(r => r.Agent, StringComparer.OrdinalIgnoreCase).OrderByDescending(g => g.Count()))
+        {
+            var gCount = grp.Count();
+            var gApp = grp.Count(r => string.Equals(r.Outcome, "approved", StringComparison.OrdinalIgnoreCase));
+            var gDen = grp.Count(r => string.Equals(r.Outcome, "denied", StringComparison.OrdinalIgnoreCase));
+            var gRow = new Grid { ColumnSpacing = 8 };
+            gRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            gRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var left = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+            left.Children.Add(new Microsoft.UI.Xaml.Shapes.Ellipse
+            {
+                Width = 7,
+                Height = 7,
+                Fill = new SolidColorBrush(AgentBrandColor(grp.Key)),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            left.Children.Add(new TextBlock
+            {
+                Text = AgentDisplayName(grp.Key),
+                FontSize = 12.5,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            gRow.Children.Add(left);
+
+            var right = new TextBlock
+            {
+                Text = Loc.F("history.stats_agent_row", gCount, gApp, gDen),
+                FontSize = 11,
+                VerticalAlignment = VerticalAlignment.Center,
+                Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+            };
+            Grid.SetColumn(right, 1);
+            gRow.Children.Add(right);
+
+            HistoryPanel.Children.Add(WrapFluentCard(gRow, null));
+        }
+
+        HistoryPanel.Children.Add(new TextBlock
+        {
+            Text = Loc.T("history.stats_note"),
+            FontSize = 10.5,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(4, 2, 4, 8),
+            Foreground = (Brush)Application.Current.Resources["TextFillColorTertiaryBrush"]
+        });
     }
 
     private void BackToMain_Click(object sender, RoutedEventArgs e) => ShowMainSubView();

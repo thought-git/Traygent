@@ -1,3 +1,4 @@
+using Traygent.UI.Localization;
 using System.Diagnostics;
 using System.Net.Http;
 using System.Text;
@@ -32,6 +33,8 @@ public sealed class RegistryComponentDto
     [JsonPropertyName("min_core_version")] public string? MinCoreVersion { get; set; }
     [JsonPropertyName("protocol_version")] public int? ProtocolVersion { get; set; }
     [JsonPropertyName("summary")] public Dictionary<string, string>? Summary { get; set; }
+    [JsonPropertyName("usage_guide")] public Dictionary<string, string>? UsageGuide { get; set; }
+    [JsonPropertyName("limitations")] public Dictionary<string, string>? Limitations { get; set; }
     [JsonPropertyName("download_url")] public string DownloadUrl { get; set; } = string.Empty;
     [JsonPropertyName("sha256")] public string Sha256 { get; set; } = string.Empty;
     [JsonPropertyName("size_bytes")] public ulong SizeBytes { get; set; }
@@ -81,7 +84,7 @@ public sealed record CompatibilityResult(
 /// </summary>
 public static class ComponentManagerClient
 {
-    public const string CurrentCoreVersion = "1.0.2";
+    public const string CurrentCoreVersion = "1.0.3";
     public const int CurrentProtocolVersion = 1;
     public const string OfficialRegistryUrl = "https://raw.githubusercontent.com/thought-git/Traygent-Registry/main/registry.json";
     public const string LatestReleaseApiUrl = "https://api.github.com/repos/thought-git/Traygent/releases/latest";
@@ -146,7 +149,7 @@ public static class ComponentManagerClient
             var htmlUrl = root.TryGetProperty("html_url", out var urlEl) ? urlEl.GetString() : ReleasesPageUrl;
             if (string.IsNullOrWhiteSpace(tag))
             {
-                return new AppUpdateCheckResult(false, false, CurrentCoreVersion, null, ReleasesPageUrl, "Missing tag_name");
+                return new AppUpdateCheckResult(false, false, CurrentCoreVersion, null, ReleasesPageUrl, Loc.T("comp.no_version"));
             }
             var latestClean = tag.Trim().TrimStart('v', 'V');
             var hasUpdate = IsNewerVersion(latestClean, CurrentCoreVersion);
@@ -287,7 +290,7 @@ public static class ComponentManagerClient
         var target = string.IsNullOrWhiteSpace(source) ? ResolveDefaultRegistrySource() : source.Trim();
         if (string.IsNullOrWhiteSpace(target))
         {
-            return (null, null, "No registry source configured");
+            return (null, null, Loc.T("comp.no_registry"));
         }
         try
         {
@@ -299,11 +302,11 @@ public static class ComponentManagerClient
             }
             else
             {
-                if (!File.Exists(target)) return (null, target, $"Registry file not found: {target}");
+                if (!File.Exists(target)) return (null, target, Loc.F("comp.no_registry_file", target));
                 json = await File.ReadAllTextAsync(target);
             }
             var parsed = JsonSerializer.Deserialize<RegistryIndexDto>(json, JsonOpts);
-            return (parsed, target, parsed is null ? "Invalid registry JSON" : null);
+            return (parsed, target, parsed is null ? Loc.T("comp.bad_registry") : null);
         }
         catch (Exception ex)
         {
@@ -334,7 +337,7 @@ public static class ComponentManagerClient
         var resolved = ResolveDownloadSource(entry.DownloadUrl, registrySource);
         if (string.IsNullOrWhiteSpace(resolved))
         {
-            return new ComponentOpResult(false, "Cannot resolve package download URL");
+            return new ComponentOpResult(false, Loc.T("comp.bad_url"));
         }
 
         string? tempDownload = null;
@@ -355,7 +358,7 @@ public static class ComponentManagerClient
             {
                 if (!File.Exists(resolved))
                 {
-                    return new ComponentOpResult(false, $"Package file not found: {resolved}");
+                    return new ComponentOpResult(false, Loc.F("comp.no_package", resolved));
                 }
                 localPackagePath = resolved;
             }
@@ -382,7 +385,7 @@ public static class ComponentManagerClient
         string baseMode,
         Traygent.UI.State.DockStore.CustomAppearanceDto appearance)
     {
-        var cleanName = string.IsNullOrWhiteSpace(displayName) ? "Custom Theme" : displayName.Trim();
+        var cleanName = string.IsNullOrWhiteSpace(displayName) ? Loc.T("appearance.custom_theme") : displayName.Trim();
         var cleanAuthor = string.IsNullOrWhiteSpace(author) ? "Community" : author.Trim();
         var idChars = cleanName
             .ToLowerInvariant()
@@ -425,7 +428,7 @@ public static class ComponentManagerClient
                 ["version"] = "1.0.0",
                 ["author"] = cleanAuthor,
                 ["trust_tier"] = "community",
-                ["description"] = $"Exported from Traygent Appearance Studio by {cleanAuthor}",
+                ["description"] = Loc.F("appearance.export_description", cleanAuthor),
                 ["min_core_version"] = CurrentCoreVersion,
                 ["accent_color"] = accent,
                 ["theme"] = new Dictionary<string, object?>
@@ -513,7 +516,7 @@ public static class ComponentManagerClient
         var exe = FindDockCtlExe();
         if (string.IsNullOrEmpty(exe))
         {
-            return (false, string.Empty, "dock-ctl.exe not found");
+            return (false, string.Empty, Loc.T("comp.no_ctl"));
         }
         try
         {
@@ -530,7 +533,7 @@ public static class ComponentManagerClient
             foreach (var a in args) psi.ArgumentList.Add(a);
 
             using var proc = Process.Start(psi);
-            if (proc is null) return (false, string.Empty, "Failed to start dock-ctl.exe");
+            if (proc is null) return (false, string.Empty, Loc.T("comp.fail_ctl"));
 
             var outTask = proc.StandardOutput.ReadToEndAsync();
             var errTask = proc.StandardError.ReadToEndAsync();
@@ -560,6 +563,6 @@ public static class ComponentManagerClient
             catch { }
             return raw.Trim();
         }
-        return "Unknown component operation error";
+        return Loc.T("comp.unknown_error");
     }
 }

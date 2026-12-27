@@ -3,10 +3,36 @@
   "kind": "agent-adapter",
   "id": "deepseek_harness",
   "display_name": "DeepSeek Harness",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "author": "Traygent Official",
   "trust_tier": "official",
   "description": "DeepSeek Harness Cordis native plugin bridge component",
+  "usage_guide": {
+    "zh-CN": "1. 安装后在 DeepSeek Harness 插件设置中确认启用 dsh-traygent，并重启宿主生效。\n2. 支持浮窗审批、交互式提问、终止当前轮次，以及每轮结束后查询 API 余额与本轮费用。",
+    "en-US": "1. Enable dsh-traygent in DeepSeek Harness plugin settings and restart the host app.\n2. Supports flyout approvals, interactive questions, active-turn stop, and post-turn API balance & turn cost display.",
+    "de-DE": "dsh-traygent in DeepSeek Harness aktivieren und neu starten. Unterstützt Freigaben, Fragen, Stopp sowie Guthaben und Kosten nach der Runde.",
+    "es-ES": "Activa dsh-traygent en DeepSeek Harness y reinicia. Permite aprobaciones, preguntas, detener el turno y ver el saldo y el coste al terminar.",
+    "fr-FR": "Activez dsh-traygent dans DeepSeek Harness puis redémarrez. Le panneau gère validations, questions, arrêt du tour, solde et coût final.",
+    "it-IT": "Attiva dsh-traygent in DeepSeek Harness e riavvia. Supporta autorizzazioni, domande, arresto e visualizzazione di saldo e costo a fine turno.",
+    "pt-BR": "Ative dsh-traygent no DeepSeek Harness e reinicie. Suporta aprovações, perguntas, interrupção e consulta de saldo e custo ao fim do turno.",
+    "ru-RU": "Включите dsh-traygent в DeepSeek Harness и перезапустите приложение. Доступны разрешения, вопросы, остановка и показ баланса и стоимости по завершении.",
+    "ja-JP": "DeepSeek Harness で dsh-traygent を有効にし再起動します。承認、質問、停止、終了後の残高と費用表示に対応します。",
+    "ko-KR": "DeepSeek Harness에서 dsh-traygent를 켜고 다시 시작하세요. 승인, 질문, 중지 및 턴 종료 후 잔액과 비용 표시를 지원합니다.",
+    "zh-TW": "在 DeepSeek Harness 外掛程式設定啟用 dsh-traygent 並重新啟動。支援核准、問答、中止本輪工作，並在結束後顯示 API 餘額和本輪費用。"
+  },
+  "limitations": {
+    "zh-CN": "• 暂不支持深度链接定位到具体对话，点击跳转仅唤起 DeepSeek Harness 主窗口。\n• 宿主运行期间安装或卸载组件可能因配置占用导致延迟生效，建议先退出 DSH 再操作。\n• API 余额仅展示币种与金额，不绘制百分比进度条。",
+    "en-US": "• Deep-linking to a specific thread is not supported; jump focuses the main DeepSeek Harness window.\n• Installing or uninstalling while DSH is running may require closing DSH first to avoid config locks.\n• API balance displays currency and amount only, without a percentage bar.",
+    "de-DE": "Sprung nur zum Hauptfenster. Bei gesperrten Dateien DSH vor Installation oder Entfernung schließen. Guthaben nur als Geldbetrag.",
+    "es-ES": "El salto abre la ventana principal. Cierra DSH si bloquea la instalación o eliminación. El saldo se muestra en moneda, sin porcentaje.",
+    "fr-FR": "Le raccourci ouvre la fenêtre principale. Fermez DSH en cas de verrouillage lors de l’installation ou du retrait. Solde en devise uniquement.",
+    "it-IT": "Si apre la finestra principale. Chiudi DSH se blocca installazione o rimozione. Saldo solo in valuta.",
+    "pt-BR": "O atalho abre a janela principal. Feche o DSH se bloquear a instalação ou remoção. Saldo em moeda, sem porcentagem.",
+    "ru-RU": "Переход открывает главное окно. При блокировке файлов закройте DSH перед установкой или удалением. Баланс без процентов.",
+    "ja-JP": "移動先はメイン画面です。導入・削除時にロックされた場合は DSH を終了してください。残高は金額のみです。",
+    "ko-KR": "기본 창으로 이동합니다. 설치 또는 삭제 중 잠기면 DSH를 종료하세요. 잔액은 금액만 표시합니다.",
+    "zh-TW": "僅能跳至主視窗。安裝或移除時若設定檔遭鎖定，請先關閉 DSH。餘額僅顯示幣別和金額。"
+  },
   "min_core_version": "0.1.0",
   "protocol_version": 1,
   "tested_host_versions": "DeepSeek Harness Desktop",
@@ -48,8 +74,13 @@
     }
   },
   "window_match": {
-    "process_names": ["DeepSeek Harness.exe", "WindowsTerminal.exe"],
-    "identify_process_names": ["DeepSeek Harness.exe"],
+    "process_names": [
+      "DeepSeek Harness.exe",
+      "WindowsTerminal.exe"
+    ],
+    "identify_process_names": [
+      "DeepSeek Harness.exe"
+    ],
     "wake_uri": "dsh://open",
     "supports_thread_deeplink": false
   },

@@ -3,14 +3,42 @@
   "kind": "extension-pack",
   "id": "turn_summary_logger",
   "display_name": "对话完成日报 · Turn Logger",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "author": "Traygent Official",
   "trust_tier": "official",
   "description": "Appends a Markdown summary (agent, project, turn usage & remaining quota) on every completed turn",
+  "usage_guide": {
+    "zh-CN": "1. 安装后自动启用，无需额外配置。\n2. 每当任一 Agent 完成一轮对话，自动向本地 Markdown 日报追加时间、Agent、项目、本轮用量与剩余额度；点击卡片「打开日报」即可查看。",
+    "en-US": "1. Automatically active once installed; no extra setup required.\n2. Appends timestamp, agent, project, turn usage, and remaining quota to a local Markdown journal after every completed turn; click 'Open Journal' on the card to view.",
+    "de-DE": "Nach Installation automatisch aktiv. Nach jeder Runde werden Zeit, Agent, Projekt, Verbrauch und Kontingent im lokalen Markdown-Journal protokolliert. Über die Karte öffnen.",
+    "es-ES": "Se activa al instalar. Al terminar cada turno añade fecha, agente, proyecto, uso y cuota al diario Markdown local. Ábrelo desde la tarjeta.",
+    "fr-FR": "Activation automatique. Après chaque tour, le journal Markdown local reçoit la date, l’agent, le projet, l’usage et le quota. Ouvrez-le depuis la carte.",
+    "it-IT": "Attivo dopo l’installazione. A fine turno registra ora, agente, progetto, consumo e quota nel diario Markdown locale. Aprilo dalla scheda.",
+    "pt-BR": "Ativado ao instalar. Ao fim de cada turno registra hora, agente, projeto, uso e cota no diário Markdown local. Abra pelo cartão.",
+    "ru-RU": "Работает сразу после установки. По завершении хода время, агент, проект, расход и квота записываются в локальный журнал Markdown. Откройте его из карточки.",
+    "ja-JP": "導入後自動で有効になります。各ターン終了時に日時、エージェント、プロジェクト、使用量、残り枠をローカル Markdown 日誌に追記します。カードから開けます。",
+    "ko-KR": "설치 즉시 작동합니다. 턴이 끝날 때 시간, 에이전트, 프로젝트, 사용량, 잔여량을 로컬 Markdown 일지에 기록합니다. 카드에서 열 수 있습니다.",
+    "zh-TW": "安裝後自動啟用。每輪結束時將時間、代理程式、專案、用量及剩餘額度寫入本機 Markdown 日誌，可從卡片開啟。"
+  },
+  "limitations": {
+    "zh-CN": "• 仅记录 Traygent 实际收到的完成事件与可用额度字段，离线或宿主未发送完成事件时不会补录。\n• 日报文件仅保存在本机数据目录，暂不自动同步云端或按月切割归档。",
+    "en-US": "• Only logs completed turns and quota fields actually received by Traygent while running; missed offline turns are not backfilled.\n• Journal is stored locally only with no automatic cloud sync or monthly rotation.",
+    "de-DE": "Nur empfangene Daten abgeschlossener Runden. Keine nachträgliche Erfassung, Cloud-Synchronisierung oder monatliche Rotation.",
+    "es-ES": "Solo registra datos recibidos de turnos terminados. No recupera turnos sin conexión ni sincroniza en la nube o rota por mes.",
+    "fr-FR": "Uniquement les données reçues des tours terminés. Aucun rattrapage hors ligne, aucune synchronisation en ligne ni rotation mensuelle.",
+    "it-IT": "Solo dati ricevuti per turni conclusi. Nessun recupero offline, sincronizzazione cloud o rotazione mensile.",
+    "pt-BR": "Somente dados recebidos de turnos concluídos. Sem recuperação offline, sincronização na nuvem ou rotação mensal.",
+    "ru-RU": "Только полученные данные завершённых ходов. Нет восстановления пропусков, облачной синхронизации и ежемесячной ротации.",
+    "ja-JP": "受信した完了ターンのデータのみ記録します。オフライン分の補完、クラウド同期、月ごとの切り替えはありません。",
+    "ko-KR": "수신한 완료 턴만 기록합니다. 누락된 기록 복구, 클라우드 동기화 및 월별 교체는 지원하지 않습니다.",
+    "zh-TW": "只記錄執行期間收到的已完成工作與額度。離線期間不補登，不會自動同步至雲端或按月分檔。"
+  },
   "min_core_version": "1.0.2",
   "protocol_version": 1,
   "extension": {
-    "capabilities": ["post_turn_hook"],
+    "capabilities": [
+      "post_turn_hook"
+    ],
     "config_file": "config.json"
   }
 }

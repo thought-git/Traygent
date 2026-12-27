@@ -15,6 +15,7 @@ public sealed partial class QuickFlyoutWindow
     private string? _armedUninstallKey;
     private int _armedUninstallVersion;
     private List<InstalledComponentDto> _installedComps = [];
+    private readonly HashSet<string> _expandedCompDocs = new(StringComparer.OrdinalIgnoreCase);
     private Dictionary<string, Win32Shell.AgentBridgeStatus> _cachedLiveBridges = new(StringComparer.OrdinalIgnoreCase);
     private RegistryIndexDto? _cachedRegistry;
     private string? _cachedRegistrySource;
@@ -29,6 +30,7 @@ public sealed partial class QuickFlyoutWindow
         CompBackLabel.Text = Loc.T("common.back");
         CompCheckUpdatesLabel.Text = Loc.T("comp.check_updates");
         CompImportLabel.Text = Loc.T("comp.import_pkg");
+        CompDiagAllLabel.Text = Loc.T("diag.btn_short");
         UpdateCompTabStyles();
     }
 
@@ -105,7 +107,7 @@ public sealed partial class QuickFlyoutWindow
         else ShowSettingsSubView();
     }
 
-    private void ShowComponentsSubView(bool returnToMain, string? initialKind = null)
+    private void ShowComponentsSubView(bool returnToMain, string? initialKind = null, double preserveScrollOffset = 0)
     {
         DisarmClearHistory();
         _armedUninstallKey = null;
@@ -120,11 +122,13 @@ public sealed partial class QuickFlyoutWindow
         NoticeView.Visibility = Visibility.Collapsed;
         AppearanceView.Visibility = Visibility.Collapsed;
         ColorPickerView.Visibility = Visibility.Collapsed;
+        DiagnosticsView.Visibility = Visibility.Collapsed;
         ComponentsView.Visibility = Visibility.Visible;
 
         UpdateCompTabStyles();
-        ComponentsScrollViewer.ChangeView(null, 0, null, disableAnimation: true);
-        DispatcherQueue.TryEnqueue(() => ComponentsScrollViewer.ChangeView(null, 0, null, disableAnimation: true));
+        var targetOffset = Math.Max(0, preserveScrollOffset);
+        ComponentsScrollViewer.ChangeView(null, targetOffset, null, disableAnimation: true);
+        DispatcherQueue.TryEnqueue(() => ComponentsScrollViewer.ChangeView(null, targetOffset, null, disableAnimation: true));
         _ = RefreshComponentsViewAsync(fetchRegistry: _cachedRegistry is null);
     }
 
@@ -331,6 +335,27 @@ public sealed partial class QuickFlyoutWindow
         return conflicts;
     }
 
+    private static string LocalizedComponentName(string id, string fallback)
+    {
+        if (id == "turn_summary_logger") return Loc.T("comp.logger");
+        if (id == "midnight_aurora") return Loc.T("comp.aurora");
+        return Loc.GetAvailableLocales().FirstOrDefault(x => x.Code.Equals(id, StringComparison.OrdinalIgnoreCase))?.NativeName
+            ?? KnownLocaleNames.GetValueOrDefault(id, fallback);
+    }
+
+    private static readonly Dictionary<string, string> KnownLocaleNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["de-DE"] = "Deutsch",
+        ["es-ES"] = "Español",
+        ["fr-FR"] = "Français",
+        ["it-IT"] = "Italiano",
+        ["ja-JP"] = "日本語",
+        ["ko-KR"] = "한국어",
+        ["pt-BR"] = "Português (Brasil)",
+        ["ru-RU"] = "Русский",
+        ["zh-TW"] = "繁體中文",
+    };
+
     private void RenderComponentsList()
     {
         ComponentsPanel.Children.Clear();
@@ -349,8 +374,8 @@ public sealed partial class QuickFlyoutWindow
             .Union(remoteOfKind.Keys, StringComparer.OrdinalIgnoreCase)
             .OrderBy(id =>
             {
-                if (installedOfKind.TryGetValue(id, out var i)) return i.DisplayName;
-                if (remoteOfKind.TryGetValue(id, out var r)) return r.DisplayName;
+                if (installedOfKind.TryGetValue(id, out var i)) return LocalizedComponentName(id, i.DisplayName);
+                if (remoteOfKind.TryGetValue(id, out var r)) return LocalizedComponentName(id, r.DisplayName);
                 return id;
             }, StringComparer.OrdinalIgnoreCase)
             .ToList();
@@ -394,7 +419,7 @@ public sealed partial class QuickFlyoutWindow
         var isAgent = _activeCompKind == "agent-adapter";
         var isLocale = _activeCompKind == "locale-pack";
         var isTheme = _activeCompKind == "theme-pack";
-        var displayName = inst?.DisplayName ?? rem?.DisplayName ?? ComponentRegistry.GetAgentDisplayName(id);
+        var displayName = LocalizedComponentName(id, inst?.DisplayName ?? rem?.DisplayName ?? ComponentRegistry.GetAgentDisplayName(id));
         var version = inst?.ActiveVersion ?? rem?.Version ?? "1.0.0";
         var trustTier = inst?.TrustTier ?? rem?.TrustTier ?? "community";
         var author = !string.IsNullOrWhiteSpace(inst?.Author) ? inst!.Author : (rem?.Author ?? "");
@@ -487,11 +512,17 @@ public sealed partial class QuickFlyoutWindow
             });
         }
 
-        // Row 2: Subtitle (live bridge status or author/summary)
-        var subText = bridge?.Detail;
+        // Row 2: Subtitle (live bridge status + recent activity, or author/summary)
+        var subText = isAgent && bridge is not null
+            ? ResolveBridgeDetail(bridge)
+            : bridge?.Detail;
         if (string.IsNullOrWhiteSpace(subText))
         {
-            if (rem?.Summary is { Count: > 0 })
+            if (isLocale)
+                subText = Loc.F("comp.about_language", displayName);
+            else if (id is "codex" or "antigravity" or "deepseek_harness" or "turn_summary_logger" or "midnight_aurora")
+                subText = Loc.T("comp.about_" + id);
+            else if (rem?.Summary is { Count: > 0 })
             {
                 subText = rem.Summary.TryGetValue(Loc.ActiveLocale, out var s1) ? s1 : rem.Summary.Values.First();
             }
@@ -691,6 +722,20 @@ public sealed partial class QuickFlyoutWindow
 
             if (isAgent)
             {
+                var diagBtn = new Button
+                {
+                    Padding = new Thickness(9, 5, 9, 5),
+                    CornerRadius = new CornerRadius(6),
+                    Content = new TextBlock
+                    {
+                        Text = Loc.T("diag.btn_short"),
+                        FontSize = 11.5,
+                        TextLineBounds = TextLineBounds.Tight
+                    }
+                };
+                diagBtn.Click += (_, _) => ShowDiagnosticsSubView(returnTo: "components", filterAgentId: id);
+                actions.Children.Add(diagBtn);
+
                 var locateBtn = new Button
                 {
                     Padding = new Thickness(9, 5, 9, 5),
@@ -813,9 +858,39 @@ public sealed partial class QuickFlyoutWindow
             actions.Children.Add(rmBtn);
         }
 
+        var docKey = $"{_activeCompKind}:{id}";
+        var (guideText, limitsText) = ResolveComponentDocs(_activeCompKind, id, inst, rem);
+        var hasDocs = !string.IsNullOrWhiteSpace(guideText) || !string.IsNullOrWhiteSpace(limitsText);
+        if (hasDocs)
+        {
+            var expanded = _expandedCompDocs.Contains(docKey);
+            var guideBtn = new Button
+            {
+                Style = (Style)Application.Current.Resources["SubtleIconButtonStyle"],
+                Padding = new Thickness(8, 5, 8, 5),
+                Content = new TextBlock
+                {
+                    Text = expanded ? Loc.T("comp.btn_guide_hide") : Loc.T("comp.btn_guide"),
+                    FontSize = 11.5,
+                    TextLineBounds = TextLineBounds.Tight
+                }
+            };
+            guideBtn.Click += (_, _) =>
+            {
+                if (!_expandedCompDocs.Add(docKey)) _expandedCompDocs.Remove(docKey);
+                RenderComponentsList();
+            };
+            actions.Children.Add(guideBtn);
+        }
+
         if (actions.Children.Count > 0)
         {
             body.Children.Add(actions);
+        }
+
+        if (hasDocs && _expandedCompDocs.Contains(docKey))
+        {
+            body.Children.Add(BuildComponentDocsPanel(guideText, limitsText));
         }
 
         return new Border
@@ -829,6 +904,178 @@ public sealed partial class QuickFlyoutWindow
         };
     }
 
+    private static (string? Guide, string? Limitations) ResolveComponentDocs(
+        string kind,
+        string id,
+        InstalledComponentDto? inst,
+        RegistryComponentDto? rem)
+    {
+        Dictionary<string, string>? guideMap = null;
+        Dictionary<string, string>? limitsMap = null;
+
+        if (string.Equals(kind, "agent-adapter", StringComparison.OrdinalIgnoreCase))
+        {
+            var ag = ComponentRegistry.GetAgent(id);
+            guideMap = ag?.Manifest.UsageGuide;
+            limitsMap = ag?.Manifest.Limitations;
+        }
+
+        if ((guideMap is null || guideMap.Count == 0) && (limitsMap is null || limitsMap.Count == 0)
+            && inst is not null && !string.IsNullOrWhiteSpace(inst.InstallDir))
+        {
+            try
+            {
+                var manifestPath = Path.Combine(inst.InstallDir, "manifest.json");
+                if (File.Exists(manifestPath))
+                {
+                    var m = System.Text.Json.JsonSerializer.Deserialize<ComponentManifestDto>(File.ReadAllText(manifestPath));
+                    if (m is not null)
+                    {
+                        guideMap ??= m.UsageGuide;
+                        limitsMap ??= m.Limitations;
+                    }
+                }
+            }
+            catch { }
+        }
+
+        if (guideMap is null || guideMap.Count == 0) guideMap = rem?.UsageGuide;
+        if (limitsMap is null || limitsMap.Count == 0) limitsMap = rem?.Limitations;
+
+        var guide = PickLocalizedText(guideMap);
+        var limits = PickLocalizedText(limitsMap);
+
+        if (string.IsNullOrWhiteSpace(guide) && string.IsNullOrWhiteSpace(limits)
+            && string.Equals(kind, "locale-pack", StringComparison.OrdinalIgnoreCase))
+        {
+            guide = Loc.T("comp.locale_default_guide");
+            limits = Loc.T("comp.locale_default_limits");
+        }
+        return (guide, limits);
+    }
+
+    private static string? PickLocalizedText(Dictionary<string, string>? map)
+    {
+        if (map is null || map.Count == 0) return null;
+        var active = Loc.ActiveLocale;
+        if (map.TryGetValue(active, out var exact) && !string.IsNullOrWhiteSpace(exact))
+            return exact.Trim();
+        var langPrefix = active.Split('-', '_')[0];
+        foreach (var kv in map)
+        {
+            if (kv.Key.StartsWith(langPrefix, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(kv.Value))
+                return kv.Value.Trim();
+        }
+        if (map.TryGetValue("en-US", out var en) && !string.IsNullOrWhiteSpace(en))
+            return en.Trim();
+        if (map.TryGetValue("zh-CN", out var zh) && !string.IsNullOrWhiteSpace(zh))
+            return zh.Trim();
+        return map.Values.FirstOrDefault(v => !string.IsNullOrWhiteSpace(v))?.Trim();
+    }
+
+    private static UIElement BuildComponentDocsPanel(string? guideText, string? limitsText)
+    {
+        var stack = new StackPanel { Spacing = 8 };
+        if (!string.IsNullOrWhiteSpace(guideText))
+        {
+            var gStack = new StackPanel { Spacing = 3 };
+            var gHead = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5 };
+            gHead.Children.Add(new FontIcon
+            {
+                Glyph = "\uE946",
+                FontSize = 11,
+                Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 96, 180, 255)),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            gHead.Children.Add(new TextBlock
+            {
+                Text = Loc.T("comp.guide_title"),
+                FontSize = 11.5,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            gStack.Children.Add(gHead);
+            gStack.Children.Add(new TextBlock
+            {
+                Text = guideText,
+                FontSize = 11,
+                TextWrapping = TextWrapping.Wrap,
+                Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+            });
+            stack.Children.Add(gStack);
+        }
+
+        if (!string.IsNullOrWhiteSpace(limitsText))
+        {
+            var lStack = new StackPanel { Spacing = 3 };
+            var lHead = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5 };
+            lHead.Children.Add(new FontIcon
+            {
+                Glyph = "\uE7BA",
+                FontSize = 11,
+                Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 246, 187, 82)),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            lHead.Children.Add(new TextBlock
+            {
+                Text = Loc.T("comp.limits_title"),
+                FontSize = 11.5,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            lStack.Children.Add(lHead);
+            lStack.Children.Add(new TextBlock
+            {
+                Text = limitsText,
+                FontSize = 11,
+                TextWrapping = TextWrapping.Wrap,
+                Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+            });
+            stack.Children.Add(lStack);
+        }
+
+        return new Border
+        {
+            CornerRadius = new CornerRadius(7),
+            Padding = new Thickness(10, 8, 10, 8),
+            Background = (Brush)Application.Current.Resources["CardBackgroundFillColorSecondaryBrush"],
+            BorderBrush = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"],
+            BorderThickness = new Thickness(1),
+            Child = stack
+        };
+    }
+
+    private string ResolveBridgeDetail(Win32Shell.AgentBridgeStatus bridge)
+    {
+        if (!bridge.Configured) return bridge.Detail;
+        var act = _store.GetAgentLastActivity(bridge.Key);
+        if (act.HasValue)
+        {
+            return Loc.F("probe.recent_event_ago", FormatRelativeTime(act.Value.Utc));
+        }
+        return bridge.Running
+            ? Loc.T("probe.configured_waiting")
+            : Loc.T("probe.configured_stopped_hint");
+    }
+
+    private (string Label, Windows.UI.Color Color) BridgeBadge(Win32Shell.AgentBridgeStatus bridge)
+    {
+        var amber = Windows.UI.Color.FromArgb(255, 246, 187, 82);
+        if (!bridge.Configured)
+        {
+            return bridge.BadgeKey is { } key
+                ? (Loc.T(key), amber)
+                : (Loc.T("badge.not_configured"), amber);
+        }
+        if (_store.GetAgentLastActivity(bridge.Key) is not null)
+        {
+            return (Loc.T("badge.active_recent"), Windows.UI.Color.FromArgb(255, 81, 213, 148));
+        }
+        return bridge.Running
+            ? (Loc.T("badge.configured"), Windows.UI.Color.FromArgb(255, 96, 180, 255))
+            : (Loc.T("badge.configured_stopped"), Windows.UI.Color.FromArgb(255, 148, 163, 184));
+    }
+
     private (string Label, Windows.UI.Color Color) ResolveComponentBadge(
         bool isAgent,
         string id,
@@ -839,6 +1086,9 @@ public sealed partial class QuickFlyoutWindow
     {
         if (inst is null)
             return (Loc.T("comp.badge_not_installed"), Windows.UI.Color.FromArgb(255, 148, 163, 184));
+        if (isAgent && !inst.Enabled)
+            return (Loc.T("badge.disabled"), Windows.UI.Color.FromArgb(255, 246, 187, 82));
+        if (isAgent && bridge is { Configured: false }) return BridgeBadge(bridge);
         if (hasUpdate && rem is not null)
             return (Loc.F("comp.badge_update", rem.Version), Windows.UI.Color.FromArgb(255, 246, 187, 82));
         if (!isAgent)
@@ -861,11 +1111,7 @@ public sealed partial class QuickFlyoutWindow
         }
         if (bridge is not null)
         {
-            return !bridge.Configured
-                ? (Loc.T("badge.not_configured"), Windows.UI.Color.FromArgb(255, 246, 187, 82))
-                : bridge.Running
-                    ? (Loc.T("badge.running"), Windows.UI.Color.FromArgb(255, 81, 213, 148))
-                    : (Loc.T("badge.configured_stopped"), Windows.UI.Color.FromArgb(255, 148, 163, 184));
+            return BridgeBadge(bridge);
         }
         return (Loc.T("comp.badge_installed"), Windows.UI.Color.FromArgb(255, 81, 213, 148));
     }
@@ -885,7 +1131,7 @@ public sealed partial class QuickFlyoutWindow
                 var notice = PickLocalizedNotice(res.PostInstallNotice);
                 ShowToast(!string.IsNullOrWhiteSpace(notice)
                     ? notice!
-                    : Loc.F("comp.toast_installed", entry.DisplayName, entry.Version));
+                    : Loc.F("comp.toast_installed", LocalizedComponentName(entry.Id, entry.DisplayName), entry.Version));
                 await ReloadComponentsCoreAsync(fetchRegistry: false, notifyUser: false);
                 RefreshSettingsView();
                 RefreshUi();

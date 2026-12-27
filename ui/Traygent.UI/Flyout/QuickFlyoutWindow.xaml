@@ -9,6 +9,9 @@
                     VerticalContentAlignment="Stretch"
                     IsTabStop="False">
         <Grid x:Name="RootGrid" KeyDown="RootGrid_KeyDown">
+            <Grid.KeyboardAccelerators>
+                <KeyboardAccelerator Key="F" Modifiers="Control" Invoked="SearchTasks_Invoked"/>
+            </Grid.KeyboardAccelerators>
             <Image x:Name="ThemeBgImage" IsHitTestVisible="False" Visibility="Collapsed"
                    Stretch="UniformToFill" Opacity="0.25" RenderTransformOrigin="0.5,0.5">
                 <Image.RenderTransform>
@@ -45,6 +48,11 @@
                         </Border>
                     </StackPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                        <ComboBox x:Name="ScenarioPicker" Visibility="Collapsed" MinWidth="92" FontSize="12"/>
+                        <ToggleButton x:Name="PinToggle" Style="{StaticResource SubtleIconToggleStyle}"
+                                      Click="PinToggle_Click">
+                            <FontIcon x:Name="PinIcon" Glyph="&#xE718;" FontSize="14" />
+                        </ToggleButton>
                         <ToggleButton x:Name="SoundPanelToggle" Style="{StaticResource SubtleIconToggleStyle}"
                                       Click="SoundPanelToggle_Click">
                             <FontIcon x:Name="SoundToggleIcon" Glyph="&#xE767;" FontSize="14" />
@@ -66,12 +74,31 @@
                 </Grid>
 
                 <!-- Quick Launch Agent Strip -->
-                <ScrollViewer x:Name="QuickLaunchBar" Grid.Row="1" Margin="14,0,14,8"
+                <StackPanel Grid.Row="1">
+                <ScrollViewer x:Name="QuickLaunchBar" Margin="14,0,14,8"
                               HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled"
                               HorizontalScrollMode="Auto" VerticalScrollMode="Disabled"
                               Visibility="Collapsed">
                     <StackPanel x:Name="QuickLaunchPanel" Orientation="Horizontal" Spacing="6" />
                 </ScrollViewer>
+                <Border x:Name="QuotaPanel" Margin="14,0,14,8" CornerRadius="8" Visibility="Collapsed"
+                        Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
+                    <StackPanel>
+                        <ToggleButton x:Name="QuotaToggle" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                                      Padding="10,4" Click="QuotaToggle_Click">
+                            <TextBlock x:Name="QuotaTitle" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                        </ToggleButton>
+                        <ScrollViewer x:Name="QuotaDetails" MaxHeight="144" Visibility="Collapsed"
+                                      VerticalScrollBarVisibility="Auto" Padding="10,6">
+                            <StackPanel Spacing="5">
+                                <StackPanel x:Name="QuotaBars" Spacing="5"/>
+                                <TextBlock x:Name="QuotaFootnote" FontSize="11" TextWrapping="Wrap"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            </StackPanel>
+                        </ScrollViewer>
+                    </StackPanel>
+                </Border>
+                </StackPanel>
 
                 <!-- Inline Sound Volume Panel -->
                 <Border x:Name="SoundPanel" Grid.Row="2" Visibility="Collapsed" Margin="14,0,14,8" Padding="10,7"
@@ -112,7 +139,12 @@
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
+                        <ToggleButton x:Name="FilterToggle" Grid.Column="4" Width="32" Padding="0"
+                                      Style="{StaticResource SubtleIconToggleStyle}" Click="FilterToggle_Click">
+                            <FontIcon x:Name="FilterIcon" FontSize="13" Glyph="&#xE71C;" />
+                        </ToggleButton>
                         <Button x:Name="TabAll" Grid.Column="0" Style="{StaticResource SegmentedTabActiveStyle}" Content="All" Click="Tab_Click" Tag="all" />
                         <Button x:Name="TabPending" Grid.Column="1" Style="{StaticResource SegmentedTabStyle}" Content="Pending" Click="Tab_Click" Tag="pending" />
                         <Button x:Name="TabResults" Grid.Column="2" Style="{StaticResource SegmentedTabStyle}" Content="Results" Click="Tab_Click" Tag="results" />
@@ -120,11 +152,44 @@
                     </Grid>
                 </Border>
 
-                <!-- Queued banner -->
-                <Button x:Name="QueuedBanner" Grid.Row="4" Visibility="Collapsed"
+                <StackPanel Grid.Row="4">
+                    <Grid x:Name="SessionTools" RowSpacing="6" ColumnSpacing="8" Margin="14,0,14,8" Visibility="Collapsed">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <Grid Grid.Row="1" Grid.ColumnSpan="2" ColumnSpacing="6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <Button x:Name="ClearFilters" Grid.Column="3" Click="ClearFilters_Click"
+                                    Padding="5" Visibility="Collapsed" Style="{StaticResource SubtleIconButtonStyle}">
+                                <FontIcon Glyph="&#xE894;" FontSize="13"/>
+                            </Button>
+                            <TextBox x:Name="SessionSearch" MinWidth="0" FontSize="12" MaxLength="100"
+                                     IsSpellCheckEnabled="False" IsTextPredictionEnabled="False" />
+                            <ToggleButton x:Name="LowQuotaFilter" Grid.Column="1" FontSize="12" Padding="8,4" />
+                            <TextBlock x:Name="TaskMatchCount" Grid.Column="2" VerticalAlignment="Center" FontSize="12"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        </Grid>
+                        <ComboBox x:Name="ProjectFilter" HorizontalAlignment="Stretch" MinWidth="0"
+                                  SelectionChanged="SessionTools_Changed" />
+                        <ComboBox x:Name="SessionLayout" Grid.Column="1" HorizontalAlignment="Stretch" MinWidth="0"
+                                  SelectionChanged="SessionTools_Changed" />
+                    </Grid>
+                <Button x:Name="QueuedBanner" Visibility="Collapsed"
                         HorizontalAlignment="Center" Margin="0,4,0,4"
                         Style="{StaticResource AccentButtonStyle}"
                         Click="QueuedBanner_Click" />
+
+                </StackPanel>
 
                 <!-- Card List -->
                 <ScrollViewer Grid.Row="5" Padding="14,2,14,10"
@@ -245,6 +310,7 @@
             <Grid x:Name="HistoryView" Visibility="Collapsed">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
                 <Grid Grid.Row="0" Padding="12,11" BorderThickness="0,0,0,1" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
@@ -279,7 +345,32 @@
                         </Button>
                     </StackPanel>
                 </Grid>
-                <ScrollViewer x:Name="HistoryScrollViewer" Grid.Row="1" Padding="14,10" VerticalScrollBarVisibility="Auto">
+                <StackPanel Grid.Row="1" Padding="14,8,14,6" Spacing="6" BorderThickness="0,0,0,1"
+                            BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
+                    <Border Padding="3" CornerRadius="8"
+                            Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
+                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                        <Grid ColumnSpacing="2">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Button x:Name="HistoryTabTimelineBtn" Grid.Column="0" Style="{StaticResource SegmentedTabActiveStyle}" Content="Timeline" Tag="timeline" Click="HistoryMode_Click" />
+                            <Button x:Name="HistoryTabStatsBtn" Grid.Column="1" Style="{StaticResource SegmentedTabStyle}" Content="Stats" Tag="stats" Click="HistoryMode_Click" />
+                        </Grid>
+                    </Border>
+                    <Grid x:Name="HistoryStatsFilterBar" Visibility="Collapsed" ColumnSpacing="6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Button x:Name="StatsRangeTodayBtn" Grid.Column="0" Style="{StaticResource SegmentedTabStyle}" Content="Today" Tag="1" Click="StatsRange_Click" />
+                        <Button x:Name="StatsRange7dBtn" Grid.Column="1" Style="{StaticResource SegmentedTabActiveStyle}" Content="7 Days" Tag="7" Click="StatsRange_Click" />
+                        <Button x:Name="StatsRange30dBtn" Grid.Column="2" Style="{StaticResource SegmentedTabStyle}" Content="30 Days" Tag="30" Click="StatsRange_Click" />
+                    </Grid>
+                </StackPanel>
+                <ScrollViewer x:Name="HistoryScrollViewer" Grid.Row="2" Padding="14,10" VerticalScrollBarVisibility="Auto">
                     <StackPanel x:Name="HistoryPanel" Spacing="8" />
                 </ScrollViewer>
             </Grid>
@@ -397,6 +488,27 @@
                                             </Button>
                                         </Grid>
                                     </StackPanel>
+                                    <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+
+                                    <!-- Capsule Display Mode -->
+                                    <StackPanel Spacing="6">
+                                        <TextBlock x:Name="SettingsCapsuleModeLabel" Text="Taskbar Capsule Mode" FontSize="13" FontWeight="SemiBold" />
+                                        <Border Padding="3" CornerRadius="8"
+                                                Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
+                                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                                            <Grid ColumnSpacing="2">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="*" />
+                                                </Grid.ColumnDefinitions>
+                                                <Button x:Name="CapsuleAutoBtn" Grid.Column="0" Style="{StaticResource SegmentedTabStyle}" Content="Auto" Tag="auto" Click="CapsuleDisplayMode_Click" />
+                                                <Button x:Name="CapsuleExpandedBtn" Grid.Column="1" Style="{StaticResource SegmentedTabStyle}" Content="Expanded" Tag="expanded" Click="CapsuleDisplayMode_Click" />
+                                                <Button x:Name="CapsuleCompactBtn" Grid.Column="2" Style="{StaticResource SegmentedTabStyle}" Content="Compact" Tag="compact" Click="CapsuleDisplayMode_Click" />
+                                            </Grid>
+                                        </Border>
+                                    </StackPanel>
+
                                     <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
                                     <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
                                             Style="{StaticResource SubtleIconButtonStyle}" Padding="4,6"
@@ -539,6 +651,21 @@
                                                       MinWidth="0" OnContent="" OffContent=""
                                                       Toggled="SettingsHideTraySwitch_Toggled" />
                                     </Grid>
+                                    <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                                    <Grid ColumnSpacing="10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+                                            <TextBlock x:Name="SettingsShowBgTasksTitle" Text="Show background system tasks" FontSize="12.5" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                            <TextBlock x:Name="SettingsShowBgTasksSub" Text="Display agent internal maintenance jobs in a separate group without counting as user tasks" FontSize="11" TextWrapping="Wrap"
+                                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        </StackPanel>
+                                        <ToggleSwitch x:Name="SettingsShowBgTasksSwitch" Grid.Column="1" VerticalAlignment="Center"
+                                                      MinWidth="0" OnContent="" OffContent=""
+                                                      Toggled="SettingsShowBgTasksSwitch_Toggled" />
+                                    </Grid>
                                     <StackPanel x:Name="SettingsAgStrictSection" Spacing="10">
                                         <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
                                         <Grid ColumnSpacing="10">
@@ -654,7 +781,7 @@
                             <TextBlock x:Name="SettingsFooterTip" Text="Tip: Drag icons on the taskbar capsule to reorder"
                                        FontSize="11" TextWrapping="Wrap" TextAlignment="Center"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                            <TextBlock Text="Traygent v1.0.2"
+                            <TextBlock Text="Traygent v1.0.3"
                                        FontSize="11" TextAlignment="Center" Opacity="0.72"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                         </StackPanel>
@@ -753,10 +880,11 @@
                             <Button x:Name="CompTabExtensions" Grid.Column="3" Style="{StaticResource SegmentedTabStyle}" Content="Extensions" Tag="extension-pack" Click="CompTab_Click" />
                         </Grid>
                     </Border>
-                    <Grid ColumnSpacing="8">
+                    <Grid ColumnSpacing="6">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <Button x:Name="CompCheckUpdatesBtn" Grid.Column="0" HorizontalAlignment="Stretch" CornerRadius="6" Padding="8,6"
                                 Click="CheckComponentUpdates_Click">
@@ -770,6 +898,13 @@
                             <StackPanel Orientation="Horizontal" Spacing="5" HorizontalAlignment="Center" VerticalAlignment="Center">
                                 <FontIcon Glyph="&#xE8E5;" FontSize="11" VerticalAlignment="Center" />
                                 <TextBlock x:Name="CompImportLabel" Text="Import .tgcomp" FontSize="12" TextTrimming="CharacterEllipsis" TextLineBounds="Tight" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="CompDiagAllBtn" Grid.Column="2" CornerRadius="6" Padding="9,6"
+                                Click="OpenDiagnosticsAll_Click">
+                            <StackPanel Orientation="Horizontal" Spacing="4" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <FontIcon Glyph="&#xE9D9;" FontSize="11" VerticalAlignment="Center" />
+                                <TextBlock x:Name="CompDiagAllLabel" Text="Diagnose" FontSize="12" TextLineBounds="Tight" VerticalAlignment="Center" />
                             </StackPanel>
                         </Button>
                     </Grid>
@@ -1178,6 +1313,62 @@
                                    TextLineBounds="Tight" HorizontalAlignment="Center" VerticalAlignment="Center" />
                     </Button>
                 </Grid>
+            </Grid>
+
+            <!-- Read-Only Diagnostics SubView -->
+            <Grid x:Name="DiagnosticsView" Visibility="Collapsed">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+
+                <Grid Grid.Row="0" Padding="16,11,12,11" BorderThickness="0,0,0,1" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock x:Name="DiagHeaderLabel" Grid.Column="0" Text="Connection Diagnostics" FontSize="16" FontWeight="SemiBold"
+                               TextTrimming="CharacterEllipsis" TextLineBounds="Tight" VerticalAlignment="Center" />
+                    <Button Grid.Column="1" Style="{StaticResource SubtleIconButtonStyle}" Padding="8,6" Click="BackFromDiagnostics_Click">
+                        <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                            <TextBlock x:Name="DiagBackLabel" Text="Back" FontSize="12" TextLineBounds="Tight" VerticalAlignment="Center" />
+                            <FontIcon Glyph="&#xE72A;" FontSize="12" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                </Grid>
+
+                <StackPanel Grid.Row="1" Padding="14,10,14,8" Spacing="6" BorderThickness="0,0,0,1"
+                            BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Button x:Name="DiagRerunBtn" Grid.Column="0" HorizontalAlignment="Stretch" CornerRadius="6" Padding="8,6"
+                                Click="DiagRerun_Click">
+                            <StackPanel Orientation="Horizontal" Spacing="5" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <FontIcon Glyph="&#xE72C;" FontSize="11" VerticalAlignment="Center" />
+                                <TextBlock x:Name="DiagRerunLabel" Text="Re-check" FontSize="12" TextLineBounds="Tight" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="DiagCopyBtn" Grid.Column="1" HorizontalAlignment="Stretch" CornerRadius="6" Padding="8,6"
+                                Click="DiagCopySummary_Click">
+                            <StackPanel Orientation="Horizontal" Spacing="5" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <FontIcon Glyph="&#xE8C8;" FontSize="11" VerticalAlignment="Center" />
+                                <TextBlock x:Name="DiagCopyLabel" Text="Copy Redacted Summary" FontSize="12" TextTrimming="CharacterEllipsis" TextLineBounds="Tight" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                    </Grid>
+                    <TextBlock x:Name="DiagStatusText" FontSize="11.5" FontWeight="SemiBold"
+                               Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                    <TextBlock x:Name="DiagReadOnlyNote" FontSize="11" TextWrapping="Wrap"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                </StackPanel>
+
+                <ScrollViewer x:Name="DiagScrollViewer" Grid.Row="2" Padding="14,10,14,32" VerticalScrollBarVisibility="Auto">
+                    <StackPanel x:Name="DiagPanel" Spacing="10" />
+                </ScrollViewer>
             </Grid>
 
             <!-- Full-width wrapping floating toast overlay -->

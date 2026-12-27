@@ -117,6 +117,9 @@ public sealed class ApprovalViewDto
 
 public sealed class QuotaSnapshotDto
 {
+    [JsonPropertyName("sampled_at")]
+    public string? SampledAt { get; set; }
+
     [JsonPropertyName("kind")]
     public string Kind { get; set; } = string.Empty;
 
@@ -185,6 +188,9 @@ public sealed class SessionViewDto
 
     [JsonPropertyName("quota")]
     public QuotaSnapshotDto? Quota { get; set; }
+
+    [JsonPropertyName("session_origin")]
+    public string? SessionOrigin { get; set; }
 
     [JsonPropertyName("updated_tick_ms")]
     public ulong UpdatedTickMs { get; set; }

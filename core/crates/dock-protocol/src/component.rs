@@ -174,6 +174,10 @@ pub struct ComponentManifest {
     pub trust_tier: TrustTier,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub usage_guide: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub limitations: HashMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub homepage: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -385,6 +389,8 @@ mod tests {
             author: "Community".into(),
             trust_tier: TrustTier::Community,
             description: None,
+            usage_guide: HashMap::new(),
+            limitations: HashMap::new(),
             homepage: None,
             min_core_version: Some("0.1.0".into()),
             protocol_version: Some(1),
@@ -416,6 +422,8 @@ mod tests {
             author: "Community".into(),
             trust_tier: TrustTier::Community,
             description: None,
+            usage_guide: HashMap::new(),
+            limitations: HashMap::new(),
             homepage: None,
             min_core_version: None,
             protocol_version: None,
@@ -443,6 +451,8 @@ mod tests {
             author: "Community".into(),
             trust_tier: TrustTier::Community,
             description: None,
+            usage_guide: HashMap::new(),
+            limitations: HashMap::new(),
             homepage: None,
             min_core_version: Some("1.0.2".into()),
             protocol_version: None,
@@ -471,6 +481,8 @@ mod tests {
             author: "Community".into(),
             trust_tier: TrustTier::Community,
             description: None,
+            usage_guide: HashMap::new(),
+            limitations: HashMap::new(),
             homepage: None,
             min_core_version: Some("1.0.2".into()),
             protocol_version: Some(1),

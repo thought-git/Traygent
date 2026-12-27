@@ -23,8 +23,19 @@ impl SessionReducer {
             unread_errors: 0,
             last_activity_summary: None,
             quota: None,
+            session_origin: event.session_origin.clone(),
             updated_tick_ms: now,
         });
+
+        // The same Codex thread can be reused across many turns.
+        if event.agent == AgentKind::Codex
+            && (event.event_kind == EventKind::SessionStart
+                || (matches!(entry.state, SessionRunState::Idle | SessionRunState::Error)
+                    && event.event_kind != EventKind::Stop)
+                || (event.turn_id.is_some() && event.turn_id != entry.turn_id))
+        {
+            entry.quota = None;
+        }
 
         // A missing or completed turn must never fall back to an earlier target.
         match (&event.agent, event.event_kind) {
@@ -40,6 +51,16 @@ impl SessionReducer {
         }
         if event.quota.is_some() {
             entry.quota = event.quota.clone();
+        }
+        match event.session_origin.as_deref() {
+            Some("user") => entry.session_origin = Some("user".to_string()),
+            Some("internal_maintenance") if entry.session_origin.as_deref() != Some("user") => {
+                entry.session_origin = Some("internal_maintenance".to_string());
+            }
+            Some("unverified_memories") if entry.session_origin.is_none() => {
+                entry.session_origin = Some("unverified_memories".to_string());
+            }
+            _ => {}
         }
         entry.updated_tick_ms = now;
 
@@ -71,9 +92,22 @@ impl SessionReducer {
                     entry.last_activity_summary = Some("i18n:status.session_started".into());
                     SessionRunState::Running
                 }
-                EventKind::PreToolUse
-                | EventKind::PermissionRequest
-                | EventKind::PostToolUse
+                EventKind::PreToolUse | EventKind::PostToolUse => {
+                    use dock_protocol::ToolCategory;
+                    // Only emit a fixed category. Commands, paths and user text stay out of activity labels.
+                    let key = match event.tool.as_ref().map(|tool| &tool.category) {
+                        Some(ToolCategory::Read) => "activity.read",
+                        Some(ToolCategory::Search) => "activity.search",
+                        Some(ToolCategory::Command) => "activity.command",
+                        Some(ToolCategory::FileWrite) => "activity.write",
+                        Some(ToolCategory::FileDelete) => "activity.delete",
+                        Some(ToolCategory::Mcp) => "activity.mcp",
+                        _ => "status.running",
+                    };
+                    entry.last_activity_summary = Some(format!("i18n:{key}"));
+                    SessionRunState::Running
+                }
+                EventKind::PermissionRequest
                 | EventKind::PreInvocation
                 | EventKind::PostInvocation => {
                     entry.last_activity_summary = Some("i18n:status.running".into());
@@ -153,5 +187,124 @@ impl SessionReducer {
 
     pub fn snapshot(&self) -> Vec<SessionView> {
         self.sessions.values().cloned().collect()
+    }
+}
+
+#[cfg(test)]
+mod quota_tests {
+    use super::*;
+    use dock_protocol::{AdapterKind, QuotaSnapshot};
+
+    #[test]
+    fn activity_labels_only_expose_categories() {
+        let mut event = NormalizedEvent {
+            event_id: "1".into(), agent: AgentKind::Codex, adapter: AdapterKind::CodexV1,
+            event_kind: EventKind::PreToolUse, session_id: "session".into(), turn_id: None,
+            native_call_id: None, workspace_root: None, cwd: None, project_label: None,
+            tool: None, termination_reason: None, fully_idle: None,
+            quota: None, session_origin: None, capabilities: Default::default(),
+        };
+        let mut reducer = SessionReducer::default();
+        event.tool = Some(serde_json::from_str(
+            r#"{"name":"shell","category":"command","command":"private text","target_paths":["private path"]}"#
+        ).unwrap());
+        for kind in [EventKind::PreToolUse, EventKind::PostToolUse] {
+            event.event_kind = kind;
+            assert_eq!(reducer.apply_event(&event, 0).last_activity_summary.as_deref(), Some("i18n:activity.command"));
+        }
+        event.tool = None;
+        assert_eq!(reducer.apply_event(&event, 0).last_activity_summary.as_deref(), Some("i18n:status.running"));
+    }
+
+    #[test]
+    fn codex_clears_old_quota_and_applies_live_updates() {
+        let quota: QuotaSnapshot = serde_json::from_str(
+            r#"{"kind":"subscription","five_hour_remaining_pct":70}"#
+        ).unwrap();
+        let mut event = NormalizedEvent {
+            event_id: "1".into(), agent: AgentKind::Codex, adapter: AdapterKind::CodexV1,
+            event_kind: EventKind::Stop, session_id: "session".into(), turn_id: None,
+            native_call_id: None, workspace_root: None, cwd: None, project_label: None,
+            tool: None, termination_reason: None, fully_idle: None,
+            quota: Some(quota.clone()), session_origin: None, capabilities: Default::default(),
+        };
+        let mut reducer = SessionReducer::default();
+        assert!(reducer.apply_event(&event, 0).quota.is_some());
+        event.event_kind = EventKind::SessionStart;
+        event.quota = None;
+        assert!(reducer.apply_event(&event, 0).quota.is_none());
+        event.event_kind = EventKind::PreToolUse;
+        event.turn_id = Some("new".into());
+        event.quota = Some(quota);
+        assert!(reducer.apply_event(&event, 0).quota.is_some());
+        event.turn_id = Some("next".into());
+        event.quota = None;
+        assert!(reducer.apply_event(&event, 0).quota.is_none());
+    }
+
+    #[test]
+    fn codex_continuous_turn_a_to_delayed_turn_b_sequence() {
+        let q63: QuotaSnapshot = serde_json::from_str(
+            r#"{"kind":"subscription","five_hour_remaining_pct":63}"#
+        ).unwrap();
+        let q80: QuotaSnapshot = serde_json::from_str(
+            r#"{"kind":"subscription","five_hour_remaining_pct":80}"#
+        ).unwrap();
+        let make = |kind: EventKind, turn: Option<&str>, quota: Option<QuotaSnapshot>| NormalizedEvent {
+            event_id: "e".into(), agent: AgentKind::Codex, adapter: AdapterKind::CodexV1,
+            event_kind: kind, session_id: "sess-1".into(), turn_id: turn.map(str::to_string),
+            native_call_id: None, workspace_root: None, cwd: None, project_label: None,
+            tool: None, termination_reason: None, fully_idle: None,
+            quota, session_origin: None, capabilities: Default::default(),
+        };
+
+        let mut reducer = SessionReducer::default();
+        // Turn A completes with 63% remaining
+        let s = reducer.apply_event(&make(EventKind::Stop, Some("A"), Some(q63)), 0);
+        assert_eq!(s.quota.as_ref().and_then(|q| q.five_hour_remaining_pct), Some(63));
+
+        // Turn B starts (SessionStart + PreToolUse before rollout flush -> quota None)
+        let s = reducer.apply_event(&make(EventKind::SessionStart, Some("B"), None), 0);
+        assert_eq!(s.quota, None);
+        let s = reducer.apply_event(&make(EventKind::PreToolUse, Some("B"), None), 0);
+        assert_eq!(s.quota, None);
+
+        // Turn B emits fresh 80% remaining on PostToolUse -> updated live before Stop
+        let s = reducer.apply_event(&make(EventKind::PostToolUse, Some("B"), Some(q80)), 0);
+        assert_eq!(s.quota.as_ref().and_then(|q| q.five_hour_remaining_pct), Some(80));
+
+        // Subsequent tool event without new quota keeps confirmed 80% within Turn B
+        let s = reducer.apply_event(&make(EventKind::PreToolUse, Some("B"), None), 0);
+        assert_eq!(s.quota.as_ref().and_then(|q| q.five_hour_remaining_pct), Some(80));
+
+        // Stop for Turn B keeps confirmed 80%
+        let s = reducer.apply_event(&make(EventKind::Stop, Some("B"), None), 0);
+        assert_eq!(s.quota.as_ref().and_then(|q| q.five_hour_remaining_pct), Some(80));
+    }
+
+    #[test]
+    fn session_origin_preserves_internal_and_upgrades_on_user_prompt() {
+        let mut reducer = SessionReducer::default();
+        let mut evt = NormalizedEvent {
+            event_id: "bg-1".into(), agent: AgentKind::Codex, adapter: AdapterKind::CodexV1,
+            event_kind: EventKind::PreToolUse, session_id: "mem-sess".into(), turn_id: None,
+            native_call_id: None, workspace_root: None, cwd: None, project_label: Some("memories_v2".into()),
+            tool: None, termination_reason: None, fully_idle: None,
+            quota: None, session_origin: Some("unverified_memories".into()), capabilities: Default::default(),
+        };
+        // Path-only clue keeps session visible as unverified_memories
+        let s = reducer.apply_event(&evt, 0);
+        assert_eq!(s.session_origin.as_deref(), Some("unverified_memories"));
+
+        // Explicit internal source upgrades unverified_memories -> internal_maintenance
+        evt.session_origin = Some("internal_maintenance".into());
+        let s = reducer.apply_event(&evt, 0);
+        assert_eq!(s.session_origin.as_deref(), Some("internal_maintenance"));
+
+        // Human user explicitly sends a prompt in the same session -> upgrades to "user"
+        evt.event_kind = EventKind::SessionStart;
+        evt.session_origin = Some("user".into());
+        let s = reducer.apply_event(&evt, 0);
+        assert_eq!(s.session_origin.as_deref(), Some("user"));
     }
 }

@@ -103,6 +103,7 @@ impl AgentAdapter for DshCodexAdapter {
             quota: obj
                 .get("quota")
                 .and_then(|q| serde_json::from_value(q.clone()).ok()),
+            session_origin: None,
             capabilities,
         })
     }

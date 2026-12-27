@@ -959,17 +959,73 @@ public static class Win32Shell
         string TrustTier,
         bool Configured,
         bool Running,
-        string Detail);
+        string Detail,
+        string? BadgeKey = null);
+
+    internal static List<BridgeProbe.AgentDiagnosticReport> RunDiagnosticsFast(
+        IReadOnlyDictionary<string, (DateTimeOffset Utc, string Kind)> lastActivities,
+        string? filterAgentId = null)
+    {
+        var list = new List<BridgeProbe.AgentDiagnosticReport>();
+        var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var codexHome = Environment.GetEnvironmentVariable("CODEX_HOME");
+        foreach (var comp in ComponentRegistry.Agents)
+        {
+            if (!string.IsNullOrWhiteSpace(filterAgentId)
+                && !string.Equals(comp.Id, filterAgentId, StringComparison.OrdinalIgnoreCase))
+                continue;
+            var running = IsComponentHostRunning(comp);
+            DateTimeOffset? lastUtc = null;
+            string? lastKind = null;
+            if (lastActivities.TryGetValue(comp.Id, out var act))
+            {
+                lastUtc = act.Utc;
+                lastKind = act.Kind;
+            }
+            list.Add(BridgeProbe.InspectAgent(
+                comp.Id,
+                comp.DisplayName,
+                comp.Version,
+                profile,
+                codexHome,
+                componentInstalled: true,
+                componentEnabled: true,
+                hostRunning: running,
+                lastEventUtc: lastUtc,
+                lastEventKind: lastKind,
+                fallbackMarkersCheck: () => EvaluateInstalledMarkers(comp)));
+        }
+        return list;
+    }
 
     public static List<AgentBridgeStatus> ProbeAgentBridgesFast()
     {
         var list = new List<AgentBridgeStatus>();
         foreach (var comp in ComponentRegistry.Agents)
         {
-            var configured = EvaluateInstalledMarkers(comp);
             var running = IsComponentHostRunning(comp);
-            var detail = FormatProbeDetail(comp, configured, running);
-            list.Add(new AgentBridgeStatus(comp.Id, comp.DisplayName, comp.Version, comp.TrustTier, configured, running, detail));
+            var state = BridgeProbe.Check(comp.Id, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                Environment.GetEnvironmentVariable("CODEX_HOME"));
+            var configured = state is null ? EvaluateInstalledMarkers(comp) : state == "configured";
+            string? badge = state switch
+            {
+                "review" => "badge.review",
+                "disabled" => "badge.disabled",
+                "unknown" or "unavailable" => "badge.unverified",
+                "configured" when running => "badge.configured",
+                _ => null
+            };
+            var detail = state switch
+            {
+                "review" => Loc.T("probe.review"),
+                "disabled" => Loc.T(comp.Id == "codex" ? "probe.hooks_disabled" : "probe.dsh_disabled"),
+                "unavailable" => Loc.T("probe.dsh_unavailable"),
+                "unknown" => Loc.T("probe.unverified"),
+                "configured" when running => Loc.T("probe.configured"),
+                _ => FormatProbeDetail(comp, configured, running)
+            };
+            list.Add(new AgentBridgeStatus(comp.Id, comp.DisplayName, comp.Version, comp.TrustTier,
+                configured, running, detail, badge));
         }
         return list;
     }

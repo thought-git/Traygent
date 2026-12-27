@@ -71,6 +71,7 @@ public sealed class DockStore
     {
         public bool SoundEnabled { get; set; } = true;
         public bool HideTrayIcon { get; set; }
+        public bool ShowBackgroundSystemTasks { get; set; }
         public bool AntigravityStrictReview { get; set; }
         public bool SkipHighRiskAck { get; set; }
         public int NoticeAcknowledgedVersion { get; set; }
@@ -80,6 +81,7 @@ public sealed class DockStore
         public CustomAppearanceDto? CustomAppearance { get; set; }
         public string LanguageMode { get; set; } = "system";
         public string FontPreset { get; set; } = "noto_soft";
+        public string CapsuleDisplayMode { get; set; } = "auto";
         public string? CustomFontPath { get; set; }
         public string? CustomFontName { get; set; }
         public List<string>? AgentOrder { get; set; }
@@ -93,6 +95,7 @@ public sealed class DockStore
     public bool DoNotDisturb { get; set; }
     public bool SoundEnabled { get; private set; } = true;
     public bool HideTrayIcon { get; private set; }
+    public bool ShowBackgroundSystemTasks { get; private set; }
     public bool AntigravityStrictReview { get; private set; }
     public bool SkipHighRiskAck { get; private set; }
     public const int CurrentNoticeVersion = 1;
@@ -105,8 +108,11 @@ public sealed class DockStore
     public int AppearanceRevision { get; private set; }
     public string LanguageMode { get; private set; } = "system";
     public string FontPreset { get; private set; } = "noto_soft";
+    public string CapsuleDisplayMode { get; private set; } = "auto";
     public string? CustomFontPath { get; private set; }
     public string? CustomFontName { get; private set; }
+    internal QuotaBook Quotas { get; } = new();
+    internal SessionInsights Insights { get; } = new();
     public bool PrivacyMode { get; set; }
     private bool _flyoutVisible;
     public bool FlyoutVisible
@@ -132,15 +138,31 @@ public sealed class DockStore
     private readonly Dictionary<string, (FlashKind Kind, long StartedMs)> _flashes = new();
     private readonly List<ApprovalViewDto> _queuedWhileFrozen = [];
     private readonly HashSet<string> _autoApproveSessions = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (DateTimeOffset Utc, string Kind)> _agentLastActivity = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, long> _observedTaskStarts = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _seenAlertKeys = new(StringComparer.Ordinal);
+    private string _activityEpoch = string.Empty;
 
     public IReadOnlyList<(string Key, string Name)> AgentOrder => _agentOrder;
     public IReadOnlyList<ApprovalViewDto> Approvals => SortApprovals(_approvals.Values.Where(a => !ShouldAutoApproveIncoming(a)));
     public IReadOnlyList<SessionViewDto> Sessions => _sessions.Values.OrderByDescending(s => s.UpdatedTickMs).ToList();
     public int QueuedCount => _queuedWhileFrozen.Count;
-    public int TotalWaitingSessions => _sessions.Values.Count(s => s.State == "waiting" && s.PendingCount == 0);
+    public int TotalWaitingSessions => _sessions.Values.Count(s => !IsBackgroundSystemSession(s) && s.State == "waiting" && s.PendingCount == 0 && !IsSessionWaitingMaskedByAutoApprove(s));
     public int TotalPendingCount => _approvals.Values.Count(a => !ShouldAutoApproveIncoming(a))
                                   + _queuedWhileFrozen.Count(a => !ShouldAutoApproveIncoming(a))
                                   + TotalWaitingSessions;
+
+    public static bool IsBackgroundSystemSession(SessionViewDto s)
+        => string.Equals(s.SessionOrigin, "internal_maintenance", StringComparison.OrdinalIgnoreCase);
+
+    public bool IsSessionWaitingMaskedByAutoApprove(SessionViewDto s)
+    {
+        if (s.State != "waiting" || !IsSessionAutoApproveEnabled(s.Agent, s.SessionId)) return false;
+        return !_approvals.Values.Concat(_queuedWhileFrozen).Any(a =>
+            !ShouldAutoApproveIncoming(a)
+            && string.Equals(a.Agent, s.Agent, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(a.SessionId, s.SessionId, StringComparison.OrdinalIgnoreCase));
+    }
 
     public event Action? StateChanged;
     public event Action<string, FlashKind>? AttentionTriggered;
@@ -269,13 +291,13 @@ public sealed class DockStore
         try
         {
             if (string.IsNullOrWhiteSpace(sourcePath) || !File.Exists(sourcePath))
-                return (false, "File not found");
+                return (false, Loc.T("appearance.file_missing"));
             var ext = Path.GetExtension(sourcePath).ToLowerInvariant();
             if (ext is not (".png" or ".jpg" or ".jpeg" or ".webp"))
-                return (false, "Unsupported image format (.png / .jpg / .webp)");
+                return (false, Loc.T("appearance.file_type"));
             var fi = new FileInfo(sourcePath);
             if (fi.Length <= 0 || fi.Length > 8 * 1024 * 1024)
-                return (false, "Image must be <= 8 MB");
+                return (false, Loc.T("appearance.file_size"));
 
             var dir = Path.Combine(ComponentRegistry.ResolveDataRoot(), "appearance");
             Directory.CreateDirectory(dir);
@@ -330,6 +352,14 @@ public sealed class DockStore
     {
         if (HideTrayIcon == hide) return;
         HideTrayIcon = hide;
+        SavePrefs();
+        StateChanged?.Invoke();
+    }
+
+    public void SetShowBackgroundSystemTasks(bool show)
+    {
+        if (ShowBackgroundSystemTasks == show) return;
+        ShowBackgroundSystemTasks = show;
         SavePrefs();
         StateChanged?.Invoke();
     }
@@ -453,6 +483,55 @@ public sealed class DockStore
         FontPreset = normalized;
         SavePrefs();
         StateChanged?.Invoke();
+    }
+
+    public void SetCapsuleDisplayMode(string mode)
+    {
+        var normalized = mode is "expanded" or "compact" ? mode : "auto";
+        if (string.Equals(CapsuleDisplayMode, normalized, StringComparison.OrdinalIgnoreCase)) return;
+        CapsuleDisplayMode = normalized;
+        SavePrefs();
+        StateChanged?.Invoke();
+    }
+
+    public (DateTimeOffset Utc, string Kind)? GetAgentLastActivity(string agentKey)
+    {
+        if (string.IsNullOrWhiteSpace(agentKey)) return null;
+        return _agentLastActivity.TryGetValue(agentKey, out var rec) ? rec : null;
+    }
+
+    public IReadOnlyDictionary<string, (DateTimeOffset Utc, string Kind)> GetAgentLastActivitiesSnapshot()
+        => new Dictionary<string, (DateTimeOffset Utc, string Kind)>(_agentLastActivity, StringComparer.OrdinalIgnoreCase);
+
+    public long? TryGetObservedTaskStartMs(string agent, string sessionId, string? turnId)
+    {
+        var key = BuildTaskStartKey(agent, sessionId, turnId);
+        return _observedTaskStarts.TryGetValue(key, out var tick) ? tick : null;
+    }
+
+    private static string BuildTaskStartKey(string agent, string sessionId, string? turnId)
+        => $"{agent}:{sessionId}:{turnId ?? ""}";
+
+    private void SyncActivityEpoch(string epoch)
+    {
+        if (string.IsNullOrWhiteSpace(epoch) || string.Equals(epoch, "demo-epoch", StringComparison.OrdinalIgnoreCase))
+            return;
+        if (!string.Equals(_activityEpoch, epoch, StringComparison.Ordinal))
+        {
+            Insights.Clear();
+            Quotas.Clear();
+            _activityEpoch = epoch;
+            _agentLastActivity.Clear();
+            _observedTaskStarts.Clear();
+            _seenAlertKeys.Clear();
+        }
+    }
+
+    private void RecordLiveAgentActivity(string agentKey, string kind)
+    {
+        if (string.IsNullOrWhiteSpace(agentKey)) return;
+        if (string.Equals(HubEpoch, "demo-epoch", StringComparison.OrdinalIgnoreCase)) return;
+        _agentLastActivity[agentKey] = (DateTimeOffset.UtcNow, kind);
     }
 
     public (bool Ok, string Message) ImportCustomFont(string sourcePath)
@@ -611,6 +690,7 @@ public sealed class DockStore
             if (prefs is null) return;
             SoundEnabled = prefs.SoundEnabled;
             HideTrayIcon = prefs.HideTrayIcon;
+            ShowBackgroundSystemTasks = prefs.ShowBackgroundSystemTasks;
             AntigravityStrictReview = prefs.AntigravityStrictReview;
             SkipHighRiskAck = prefs.SkipHighRiskAck;
             NoticeAcknowledgedVersion = prefs.NoticeAcknowledgedVersion;
@@ -639,6 +719,7 @@ public sealed class DockStore
                 };
             }
             LanguageMode = Loc.IsKnownLocale(prefs.LanguageMode) ? prefs.LanguageMode : "system";
+            CapsuleDisplayMode = prefs.CapsuleDisplayMode is "expanded" or "compact" ? prefs.CapsuleDisplayMode : "auto";
             CustomFontPath = prefs.CustomFontPath;
             CustomFontName = prefs.CustomFontName;
             FontPreset = prefs.FontPreset switch
@@ -710,6 +791,7 @@ public sealed class DockStore
             {
                 SoundEnabled = SoundEnabled,
                 HideTrayIcon = HideTrayIcon,
+                ShowBackgroundSystemTasks = ShowBackgroundSystemTasks,
                 AntigravityStrictReview = AntigravityStrictReview,
                 SkipHighRiskAck = SkipHighRiskAck,
                 NoticeAcknowledgedVersion = NoticeAcknowledgedVersion,
@@ -719,6 +801,7 @@ public sealed class DockStore
                 CustomAppearance = CustomAppearance,
                 LanguageMode = LanguageMode,
                 FontPreset = FontPreset,
+                CapsuleDisplayMode = CapsuleDisplayMode,
                 CustomFontPath = CustomFontPath,
                 CustomFontName = CustomFontName,
                 AgentOrder = _agentOrder.Select(a => a.Key).ToList(),
@@ -747,6 +830,11 @@ public sealed class DockStore
         {
             _approvals.Clear();
             _queuedWhileFrozen.Clear();
+            _agentLastActivity.Clear();
+            _observedTaskStarts.Clear();
+            _seenAlertKeys.Clear();
+            Insights.Clear();
+            _activityEpoch = string.Empty;
         }
         StateChanged?.Invoke();
     }
@@ -769,6 +857,8 @@ public sealed class DockStore
         if (!IsCurrentTask(target, epoch)) return false;
         var key = $"{target.Agent}:{target.SessionId}";
         _dismissed[key] = (epoch, target.UpdatedTickMs, target.TurnId);
+        Quotas.Remove(target);
+        Insights.Remove(target);
         _sessions.Remove(key);
         _autoApproveSessions.Remove(BuildSessionAutoApproveKey(target.Agent, target.SessionId));
         if (!_sessions.Values.Any(s => s.Agent == target.Agent && (s.State == "waiting" ||
@@ -792,12 +882,14 @@ public sealed class DockStore
     public void ApplySnapshot(UiSnapshotDto snap)
     {
         HubEpoch = snap.HubEpoch;
+        SyncActivityEpoch(snap.HubEpoch);
         PolicyRevision = snap.PolicyRevision;
         _approvals.Clear();
         _queuedWhileFrozen.Clear();
         foreach (var ap in snap.Approvals)
         {
             _approvals[ap.RequestId] = ap;
+            _seenAlertKeys.Add($"{HubEpoch}:{ap.RequestId}");
             if (ShouldAutoApproveIncoming(ap))
             {
                 AutoApproveRequested?.Invoke(ap);
@@ -816,6 +908,7 @@ public sealed class DockStore
                 _autoApproveSessions.Remove(BuildSessionAutoApproveKey(s.Agent, s.SessionId));
             }
             _sessions[key] = s;
+            Quotas.Observe(s);
         }
         StateChanged?.Invoke();
     }
@@ -823,6 +916,8 @@ public sealed class DockStore
     public void ApplyApprovalCreated(ApprovalEventDto evt)
     {
         HubEpoch = evt.HubEpoch;
+        SyncActivityEpoch(evt.HubEpoch);
+        RecordLiveAgentActivity(evt.Approval.Agent, "approval_created");
         // Always display incoming approvals immediately so open flyout never requires manual refresh.
         _approvals[evt.Approval.RequestId] = evt.Approval;
         if (ShouldAutoApproveIncoming(evt.Approval))
@@ -831,13 +926,19 @@ public sealed class DockStore
             StateChanged?.Invoke();
             return;
         }
-        TriggerFlash(evt.Approval.Agent, FlashKind.Pending);
+        var alertKey = $"{HubEpoch}:{evt.Approval.RequestId}";
+        if (_seenAlertKeys.Add(alertKey))
+        {
+            TriggerFlash(evt.Approval.Agent, FlashKind.Pending);
+        }
         StateChanged?.Invoke();
     }
 
     public void ApplyApprovalUpdated(ApprovalEventDto evt)
     {
         HubEpoch = evt.HubEpoch;
+        SyncActivityEpoch(evt.HubEpoch);
+        RecordLiveAgentActivity(evt.Approval.Agent, "approval_updated");
         if (_approvals.ContainsKey(evt.Approval.RequestId))
         {
             _approvals[evt.Approval.RequestId] = evt.Approval;
@@ -874,6 +975,7 @@ public sealed class DockStore
         if (_approvals.TryGetValue(evt.RequestId, out var existing))
         {
             resolvedAgent = existing.Agent;
+            RecordLiveAgentActivity(resolvedAgent, "approval_resolved");
         }
         _approvals.Remove(evt.RequestId);
         _queuedWhileFrozen.RemoveAll(a => a.RequestId == evt.RequestId);
@@ -1045,11 +1147,29 @@ public sealed class DockStore
     public void ApplySessionUpdated(SessionUpdatedDto evt)
     {
         HubEpoch = evt.HubEpoch;
+        SyncActivityEpoch(evt.HubEpoch);
+        RecordLiveAgentActivity(evt.Session.Agent, $"session_{evt.Session.State}");
         EnsureAgentKnown(evt.Session.Agent);
         var key = $"{evt.Session.Agent}:{evt.Session.SessionId}";
         if (IsDismissed(key, evt.Session)) return;
         _sessions.TryGetValue(key, out var prev);
         _sessions[key] = evt.Session;
+        Insights.Observe(evt.Session);
+        Quotas.Observe(evt.Session);
+
+        var startKey = BuildTaskStartKey(evt.Session.Agent, evt.Session.SessionId, evt.Session.TurnId);
+        if (evt.Session.State is "running" or "waiting")
+        {
+            if (!_observedTaskStarts.ContainsKey(startKey)
+                && (prev is null || prev.State == "idle" || prev.TurnId != evt.Session.TurnId))
+            {
+                _observedTaskStarts[startKey] = Environment.TickCount64;
+            }
+        }
+        else if (evt.Session.State == "idle")
+        {
+            _observedTaskStarts.Remove(startKey);
+        }
 
         var prevErrors = prev?.UnreadErrors ?? 0;
         var prevDone = prev?.UnreadCompleted ?? 0;
@@ -1060,7 +1180,14 @@ public sealed class DockStore
             _autoApproveSessions.Remove(BuildSessionAutoApproveKey(evt.Session.Agent, evt.Session.SessionId));
             DispatchPostTurnExtensions(evt.Session);
         }
-        if (evt.Session.State == "waiting" && prev?.State != "waiting" && evt.Session.PendingCount == 0)
+        if (IsBackgroundSystemSession(evt.Session))
+        {
+            // Background internal maintenance tasks never trigger user notifications or flashes.
+            StateChanged?.Invoke();
+            return;
+        }
+        if (evt.Session.State == "waiting" && prev?.State != "waiting" && evt.Session.PendingCount == 0
+            && !IsSessionWaitingMaskedByAutoApprove(evt.Session))
         {
             TriggerFlash(evt.Session.Agent, FlashKind.Pending);
         }
@@ -1197,12 +1324,12 @@ public sealed class DockStore
         {
             var pending = _approvals.Values.Count(a => a.Agent == key && !ShouldAutoApproveIncoming(a))
                         + _queuedWhileFrozen.Count(a => a.Agent == key && !ShouldAutoApproveIncoming(a));
-            var sessions = _sessions.Values.Where(s => s.Agent == key).ToList();
-            var waitingInApp = sessions.Count(s => s.State == "waiting" && s.PendingCount == 0);
+            var sessions = _sessions.Values.Where(s => s.Agent == key && !IsBackgroundSystemSession(s)).ToList();
+            var waitingInApp = sessions.Count(s => s.State == "waiting" && s.PendingCount == 0 && !IsSessionWaitingMaskedByAutoApprove(s));
             var totalPending = pending + waitingInApp;
             var unreadErrors = sessions.Sum(s => s.UnreadErrors);
             var unreadDone = sessions.Sum(s => s.UnreadCompleted);
-            var running = sessions.Count(s => s.State == "running");
+            var running = sessions.Count(s => s.State == "running" || IsSessionWaitingMaskedByAutoApprove(s));
 
             var (notifyAction, notifyDone, _, _) = GetAlertRule(key);
             var state = totalPending > 0 ? AgentVisualState.Pending

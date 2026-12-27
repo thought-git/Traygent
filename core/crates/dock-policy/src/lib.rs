@@ -86,6 +86,7 @@ mod tests {
             termination_reason: None,
             fully_idle: None,
             quota: None,
+            session_origin: None,
             capabilities: Capabilities {
                 can_approve_once: true,
                 can_deny_once: true,
@@ -317,6 +318,7 @@ mod tests {
             termination_reason: None,
             fully_idle: None,
             quota: None,
+            session_origin: None,
             capabilities: codex_caps,
         };
         let eval = evaluate(&outside_exec, &policy);

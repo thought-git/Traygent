@@ -105,6 +105,8 @@ public sealed class ComponentManifestDto
     [JsonPropertyName("author")] public string Author { get; set; } = string.Empty;
     [JsonPropertyName("trust_tier")] public string TrustTier { get; set; } = "community";
     [JsonPropertyName("description")] public string? Description { get; set; }
+    [JsonPropertyName("usage_guide")] public Dictionary<string, string>? UsageGuide { get; set; }
+    [JsonPropertyName("limitations")] public Dictionary<string, string>? Limitations { get; set; }
     [JsonPropertyName("homepage")] public string? Homepage { get; set; }
     [JsonPropertyName("min_core_version")] public string? MinCoreVersion { get; set; }
     [JsonPropertyName("protocol_version")] public int? ProtocolVersion { get; set; }
@@ -179,7 +181,7 @@ public static class ComponentRegistry
     private static List<InstalledThemeComponent> _themes = [];
     private static Dictionary<string, InstalledThemeComponent> _themeMap = new(StringComparer.OrdinalIgnoreCase);
     private static List<InstalledExtensionComponent> _extensions = [];
-    private static bool _loaded;
+    private static volatile bool _loaded;
 
     public static event Action? Changed;
 
@@ -309,7 +311,31 @@ public static class ComponentRegistry
         return expanded;
     }
 
+    // Initial publication never sends worker-thread notifications to UI subscribers.
+    internal static void LoadInitial()
+    {
+        if (_loaded) return;
+        lock (_lock)
+        {
+            if (_loaded) return;
+            try { LoadComponents(); }
+            catch
+            {
+                // Continue with empty defaults if the component directory cannot be read.
+                // An explicit Reload can recover after access is restored.
+                _loaded = true;
+                throw;
+            }
+        }
+    }
+
     public static void Reload()
+    {
+        LoadComponents();
+        Changed?.Invoke();
+    }
+
+    private static void LoadComponents()
     {
         var agents = LoadAgents();
         var locales = LoadLocales();
@@ -326,7 +352,6 @@ public static class ComponentRegistry
             _extensions = extensions;
             _loaded = true;
         }
-        Changed?.Invoke();
     }
 
     private static List<InstalledThemeComponent> LoadThemes()
@@ -396,8 +421,7 @@ public static class ComponentRegistry
 
     private static void EnsureLoaded()
     {
-        if (_loaded) return;
-        Reload();
+        LoadInitial();
     }
 
     private static List<InstalledAgentComponent> LoadAgents()

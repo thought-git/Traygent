@@ -66,12 +66,12 @@ impl AgentAdapter for CodexAdapter {
         let val = parse_bounded_json(input)?;
         let obj = val.as_object().ok_or(AdapterError::InvalidJson)?;
 
-        let event_kind = Self::map_event_kind(
-            obj.get("hook_event_name")
-                .or_else(|| obj.get("hookEventName"))
-                .or_else(|| obj.get("event"))
-                .and_then(Value::as_str),
-        );
+        let hook_event_raw = obj
+            .get("hook_event_name")
+            .or_else(|| obj.get("hookEventName"))
+            .or_else(|| obj.get("event"))
+            .and_then(Value::as_str);
+        let event_kind = Self::map_event_kind(hook_event_raw);
 
         let session_id = obj
             .get("session_id")
@@ -126,17 +126,33 @@ impl AgentAdapter for CodexAdapter {
             extract_tool(name, args)
         });
 
+        let turn_id = obj
+            .get("turn_id")
+            .or_else(|| obj.get("turnId"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+
         let capabilities = Self::caps_for_kind(event_kind);
         let quota = obj
             .get("quota")
             .and_then(|q| serde_json::from_value::<QuotaSnapshot>(q.clone()).ok())
             .or_else(|| {
-                if event_kind == EventKind::Stop {
-                    read_codex_local_quota(&session_id)
+                if matches!(event_kind, EventKind::PreToolUse | EventKind::PostToolUse
+                    | EventKind::PermissionRequest | EventKind::Stop) {
+                    let transcript = obj.get("transcript_path").and_then(Value::as_str);
+                    read_codex_local_quota(&session_id, transcript, turn_id.as_deref(), event_kind)
                 } else {
                     None
                 }
             });
+
+        let session_origin = classify_codex_session_origin(
+            obj,
+            hook_event_raw,
+            cwd.as_deref(),
+            workspace_root.as_deref(),
+        );
 
         Ok(NormalizedEvent {
             event_id: Uuid::new_v4().to_string(),
@@ -144,11 +160,7 @@ impl AgentAdapter for CodexAdapter {
             adapter: AdapterKind::CodexV1,
             event_kind,
             session_id,
-            turn_id: obj
-                .get("turn_id")
-                .or_else(|| obj.get("turnId"))
-                .and_then(Value::as_str)
-                .map(ToString::to_string),
+            turn_id,
             native_call_id,
             workspace_root,
             cwd,
@@ -161,6 +173,7 @@ impl AgentAdapter for CodexAdapter {
                 .map(ToString::to_string),
             fully_idle: obj.get("fully_idle").and_then(Value::as_bool),
             quota,
+            session_origin,
             capabilities,
         })
     }
@@ -281,105 +294,289 @@ impl AgentAdapter for CodexAdapter {
     }
 }
 
-/// Read the latest Codex subscription rate-limit snapshot (5h + 7d windows) from
-/// Codex's local session rollout JSONL under `~/.codex/sessions/`.
-/// Reads only the tail (<= 96 KiB) of the matching/newest rollout file — zero network calls.
-fn read_codex_local_quota(session_id: &str) -> Option<QuotaSnapshot> {
-    let home = std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(PathBuf::from)?;
-    let sessions_root = home.join(".codex").join("sessions");
-    if !sessions_root.is_dir() {
-        return None;
-    }
+fn resolve_codex_home_dir() -> Option<PathBuf> {
+    std::env::var_os("CODEX_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("USERPROFILE")
+                .or_else(|| std::env::var_os("HOME"))
+                .map(|p| PathBuf::from(p).join(".codex"))
+        })
+}
 
-    let mut candidates: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
-    collect_recent_rollout_files(&sessions_root, 0, &mut candidates);
-    if candidates.is_empty() {
-        return None;
-    }
-
-    // Prefer a file whose name contains the current session_id, then newest mtime first.
-    let sid_clean = session_id.trim();
-    let has_real_sid = !sid_clean.is_empty() && sid_clean != "unknown-session";
-    candidates.sort_by(|a, b| {
-        let a_match = has_real_sid
-            && a.1
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.contains(sid_clean));
-        let b_match = has_real_sid
-            && b.1
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.contains(sid_clean));
-        b_match.cmp(&a_match).then_with(|| b.0.cmp(&a.0))
-    });
-
-    for (_, path) in candidates.into_iter().take(6) {
-        if let Some(q) = parse_codex_quota_from_rollout(&path) {
-            return Some(q);
+fn is_path_under_codex_memories(path_str: &str, codex_home: &Path) -> bool {
+    let norm = |p: &Path| {
+        p.canonicalize()
+            .unwrap_or_else(|_| p.to_path_buf())
+            .to_string_lossy()
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_ascii_lowercase()
+    };
+    let target = norm(Path::new(path_str));
+    for sub in ["memories", "memories_v2"] {
+        let base = norm(&codex_home.join(sub));
+        if target == base || target.starts_with(&format!("{base}\\")) {
+            return true;
         }
     }
+    false
+}
+
+/// Classifies whether a Codex hook event comes from an internal background maintenance task
+/// (e.g. Codex memory consolidation under `$CODEX_HOME/memories_v2`) vs a user-initiated task.
+/// Never filters purely by folder name `memories_v2`, and preserves visibility if a human
+/// user explicitly submits a prompt (`UserPromptSubmit`) inside the memories directory.
+fn classify_codex_session_origin(
+    obj: &serde_json::Map<String, Value>,
+    hook_event_raw: Option<&str>,
+    cwd: Option<&str>,
+    workspace_root: Option<&str>,
+) -> Option<String> {
+    let is_user_prompt = matches!(
+        hook_event_raw.unwrap_or_default(),
+        "UserPromptSubmit" | "user_prompt_submit"
+    );
+
+    // 1. Explicit structured source metadata from Codex if provided
+    for key in ["source", "session_source", "thread_source", "origin", "initiator"] {
+        if let Some(raw) = obj.get(key).and_then(Value::as_str) {
+            let lower = raw.trim().to_ascii_lowercase();
+            if matches!(
+                lower.as_str(),
+                "memory"
+                    | "memories"
+                    | "memory_consolidation"
+                    | "internal_maintenance"
+                    | "maintenance"
+                    | "background_maintenance"
+                    | "system_maintenance"
+            ) {
+                return Some("internal_maintenance".to_string());
+            }
+            if matches!(lower.as_str(), "user" | "interactive" | "cli" | "desktop") {
+                return Some("user".to_string());
+            }
+        }
+    }
+
+    // 2. Explicit human prompt always marks the session as user-initiated
+    if is_user_prompt {
+        return Some("user".to_string());
+    }
+
+    // 3. Path under $CODEX_HOME/memories* without explicit internal source metadata is ONLY a clue:
+    //    mark as "unverified_memories" so it remains visible (never auto-hidden on late Hub attach/restart).
+    if let Some(codex_home) = resolve_codex_home_dir() {
+        let in_codex_memories = cwd.is_some_and(|p| is_path_under_codex_memories(p, &codex_home))
+            || workspace_root.is_some_and(|p| is_path_under_codex_memories(p, &codex_home));
+        if in_codex_memories {
+            return Some("unverified_memories".to_string());
+        }
+    }
+
     None
 }
 
-fn collect_recent_rollout_files(
-    dir: &Path,
-    depth: usize,
-    out: &mut Vec<(std::time::SystemTime, PathBuf)>,
-) {
-    if depth > 4 {
-        return;
-    }
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let mut subdirs: Vec<(String, PathBuf)> = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                subdirs.push((name.to_string(), path));
+/// Read the latest Codex subscription rate-limit snapshot (5h + 7d windows) from
+/// Codex's local session rollout JSONL under `~/.codex/sessions/`.
+/// Reads only the tail (96 KiB -> 512 KiB) of the matching session rollout file — zero network calls.
+fn read_codex_local_quota(
+    session_id: &str,
+    transcript: Option<&str>,
+    expected_turn_id: Option<&str>,
+    event_kind: EventKind,
+) -> Option<QuotaSnapshot> {
+    let id = Uuid::parse_str(session_id).ok()?.to_string();
+    let root = resolve_codex_home_dir()?.join("sessions");
+    let path = find_rollout(&root, &id, transcript.map(Path::new))?;
+    parse_codex_quota_from_rollout(&path, expected_turn_id, event_kind == EventKind::Stop)
+}
+
+// Never substitute another conversation's latest quota. Prefer the hook path, then
+// look in recent date directories without sorting or stat-ing unrelated files.
+fn find_rollout(root: &Path, id: &str, hint: Option<&Path>) -> Option<PathBuf> {
+    let suffix = format!("-{id}.jsonl");
+    let matches = |p: &Path| p.file_name().and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with("rollout-") && n.ends_with(&suffix));
+    if let Some(path) = hint.filter(|p| p.starts_with(root) && matches(p)) {
+        if let (Ok(base), Ok(real)) = (root.canonicalize(), path.canonicalize()) {
+            if real.starts_with(base) && matches(&real) && real.is_file() {
+                return Some(real);
             }
-        } else if path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.starts_with("rollout-") && n.ends_with(".jsonl"))
-        {
-            if let Ok(meta) = entry.metadata() {
-                if let Ok(mtime) = meta.modified() {
-                    out.push((mtime, path));
+        }
+    }
+    fn dates(root: &Path, limit: usize) -> Vec<PathBuf> {
+        let mut dirs: Vec<_> = std::fs::read_dir(root).into_iter().flatten().flatten()
+            .filter(|e| e.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit())
+                && e.file_type().is_ok_and(|t| t.is_dir()))
+            .map(|e| e.path()).collect();
+        dirs.sort_unstable_by(|a,b| b.cmp(a));
+        dirs.truncate(limit);
+        dirs
+    }
+    // Check up to 2 recent years, 3 recent months per year, and all days (<=31) in each month
+    // so resumed conversations from earlier days/weeks are always found by exact session_id.
+    for day in dates(root, 2)
+        .iter()
+        .flat_map(|y| dates(y, 3))
+        .flat_map(|m| dates(&m, 31))
+    {
+        if let Ok(entries) = std::fs::read_dir(day) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if matches(&path) && entry.file_type().is_ok_and(|t| t.is_file()) {
+                    return Some(path);
                 }
             }
         }
     }
-    // Descend newest YYYY/MM/DD directories first (at most 3 per level) to stay <2ms.
-    subdirs.sort_by(|a, b| b.0.cmp(&a.0));
-    for (_, sub) in subdirs.into_iter().take(3) {
-        collect_recent_rollout_files(&sub, depth + 1, out);
-    }
+    None
 }
 
-fn parse_codex_quota_from_rollout(path: &Path) -> Option<QuotaSnapshot> {
+enum TurnQuotaScan {
+    Found(QuotaSnapshot),
+    TurnBoundaryNoQuota,
+    NotFoundInWindow,
+}
+
+fn parse_codex_quota_from_rollout(
+    path: &Path,
+    expected_turn_id: Option<&str>,
+    is_stop: bool,
+) -> Option<QuotaSnapshot> {
     let mut file = File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
-    let max_tail: u64 = 96 * 1024;
-    let start = len.saturating_sub(max_tail);
-    file.seek(SeekFrom::Start(start)).ok()?;
-    let mut buf = Vec::with_capacity((len - start) as usize);
-    file.read_to_end(&mut buf).ok()?;
-    let text = String::from_utf8_lossy(&buf);
-
-    for line in text.lines().rev() {
-        if !line.contains("\"rate_limits\"") {
-            continue;
-        }
-        if let Some(q) = parse_codex_rate_limits_line(line) {
-            return Some(q);
+    for window in [96 * 1024u64, 512 * 1024u64] {
+        let start = len.saturating_sub(window);
+        file.seek(SeekFrom::Start(start)).ok()?;
+        let mut buf = Vec::with_capacity((len - start) as usize);
+        (&file).take(window).read_to_end(&mut buf).ok()?;
+        let text = String::from_utf8_lossy(&buf);
+        match scan_latest_turn_quota(&text, expected_turn_id, is_stop) {
+            TurnQuotaScan::Found(q) => return Some(q),
+            TurnQuotaScan::TurnBoundaryNoQuota => return None,
+            TurnQuotaScan::NotFoundInWindow if start == 0 => return None,
+            TurnQuotaScan::NotFoundInWindow => continue,
         }
     }
     None
+}
+
+#[cfg(test)]
+fn latest_turn_quota(text: &str) -> Option<QuotaSnapshot> {
+    match scan_latest_turn_quota(text, None, true) {
+        TurnQuotaScan::Found(q) => Some(q),
+        _ => None,
+    }
+}
+
+fn scan_latest_turn_quota(
+    text: &str,
+    expected_turn_id: Option<&str>,
+    is_stop: bool,
+) -> TurnQuotaScan {
+    let mut candidate: Option<QuotaSnapshot> = None;
+    let mut seen_user_message_for_candidate = false;
+
+    for line in text.lines().rev() {
+        let maybe_boundary = line.contains("\"task_started\"")
+            || line.contains("\"user_message\"")
+            || line.contains("\"task_complete\"")
+            || line.contains("\"turn_aborted\"");
+
+        if maybe_boundary {
+            if let Ok(v) = serde_json::from_str::<Value>(line) {
+                let ptype = v.pointer("/payload/type").and_then(Value::as_str);
+                let line_turn_id = v
+                    .pointer("/payload/turn_id")
+                    .or_else(|| v.pointer("/payload/turnId"))
+                    .or_else(|| v.get("turn_id"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty());
+
+                match ptype {
+                    Some("task_complete" | "turn_aborted") => {
+                        // During an active non-Stop turn, any completed turn above us is an earlier turn:
+                        // never cross a task_complete boundary to backfill an old quota.
+                        if !is_stop {
+                            return match candidate {
+                                // Only return a candidate found AFTER this task_complete if turn_id wasn't required to be proven.
+                                Some(q) if expected_turn_id.is_none() => TurnQuotaScan::Found(q),
+                                _ => TurnQuotaScan::TurnBoundaryNoQuota,
+                            };
+                        }
+                        // On Stop: if we already have a candidate found AFTER an earlier task_complete,
+                        // or if this task_complete explicitly belongs to a different turn, stop here.
+                        if let (Some(exp), Some(tid)) = (expected_turn_id, line_turn_id) {
+                            if tid != exp {
+                                return match candidate {
+                                    Some(q) => TurnQuotaScan::Found(q),
+                                    None => TurnQuotaScan::TurnBoundaryNoQuota,
+                                };
+                            }
+                        } else if candidate.is_some() {
+                            // A candidate already appeared after an earlier turn's task_complete.
+                            return if expected_turn_id.is_none() {
+                                TurnQuotaScan::Found(candidate.unwrap())
+                            } else {
+                                TurnQuotaScan::TurnBoundaryNoQuota
+                            };
+                        }
+                    }
+                    Some("task_started") => {
+                        if let Some(q) = candidate {
+                            return match (expected_turn_id, line_turn_id) {
+                                (Some(exp), Some(tid)) if tid == exp => TurnQuotaScan::Found(q),
+                                // When an expected turn_id is present, never accept a sample whose
+                                // enclosing task_started has a different or missing turn_id.
+                                (Some(_), _) => TurnQuotaScan::TurnBoundaryNoQuota,
+                                // Legacy rollout & hook without turn_id: accept candidate.
+                                (None, _) => TurnQuotaScan::Found(q),
+                            };
+                        }
+                        return TurnQuotaScan::TurnBoundaryNoQuota;
+                    }
+                    Some("user_message") => {
+                        if let Some(q) = candidate.as_ref() {
+                            if expected_turn_id.is_none() {
+                                return TurnQuotaScan::Found(q.clone());
+                            }
+                            if seen_user_message_for_candidate {
+                                // Crossed a second user_message without finding matching task_started.
+                                return TurnQuotaScan::TurnBoundaryNoQuota;
+                            }
+                            // Candidate appeared AFTER this user_message; keep scanning back to
+                            // confirm the enclosing task_started belongs to expected_turn_id.
+                            seen_user_message_for_candidate = true;
+                            continue;
+                        }
+                        // Message boundary preserved: no sample exists after this user_message.
+                        return TurnQuotaScan::TurnBoundaryNoQuota;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        if candidate.is_none() && line.contains("\"rate_limits\"") {
+            if let Some(q) = parse_codex_rate_limits_line(line) {
+                if expected_turn_id.is_none() {
+                    return TurnQuotaScan::Found(q);
+                }
+                // Hold candidate until we verify its enclosing task_started turn_id.
+                candidate = Some(q);
+            }
+        }
+    }
+
+    // Reached start of window without finding a turn boundary.
+    // If expected_turn_id was specified and we couldn't verify ownership, let the caller widen the window (NotFoundInWindow).
+    if candidate.is_some() && expected_turn_id.is_none() {
+        return TurnQuotaScan::Found(candidate.unwrap());
+    }
+    TurnQuotaScan::NotFoundInWindow
 }
 
 fn parse_codex_rate_limits_line(line: &str) -> Option<QuotaSnapshot> {
@@ -389,6 +586,9 @@ fn parse_codex_rate_limits_line(line: &str) -> Option<QuotaSnapshot> {
         .and_then(|p| p.get("rate_limits"))
         .or_else(|| v.get("rate_limits"))?;
 
+    if rl.get("limit_id").and_then(Value::as_str).is_some_and(|id| id != "codex") {
+        return None;
+    }
     let last_usage = payload
         .and_then(|p| p.get("info"))
         .and_then(|i| i.get("last_token_usage"));
@@ -450,6 +650,8 @@ fn parse_codex_rate_limits_line(line: &str) -> Option<QuotaSnapshot> {
 
     if five_h_pct.is_some() || weekly_pct.is_some() {
         return Some(QuotaSnapshot {
+            sampled_at: v.get("timestamp").and_then(Value::as_str)
+                .filter(|value| value.len() <= 40).map(str::to_owned),
             kind: QuotaKind::Subscription,
             five_hour_remaining_pct: five_h_pct,
             five_hour_resets_at: five_h_reset,
@@ -471,6 +673,7 @@ fn parse_codex_rate_limits_line(line: &str) -> Option<QuotaSnapshot> {
                 let trimmed = bal.trim();
                 if !trimmed.is_empty() {
                     return Some(QuotaSnapshot {
+                        sampled_at: None,
                         kind: QuotaKind::ApiBalance,
                         five_hour_remaining_pct: None,
                         five_hour_resets_at: None,
@@ -495,6 +698,33 @@ fn parse_codex_rate_limits_line(line: &str) -> Option<QuotaSnapshot> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_quota_stops_at_turn_boundary_and_ignores_other_pools() {
+        let old = r#"{"rate_limits":{"primary":{"used_percent":12}}}"#;
+        let start = r#"{"payload":{"type":"task_started"}}"#;
+        let fresh = r#"{"payload":{"rate_limits":{"limit_id":"codex","primary":{"used_percent":47}}}}"#;
+        let other = r#"{"rate_limits":{"limit_id":"review","primary":{"used_percent":99}}}"#;
+        assert!(latest_turn_quota(&format!("{old}\n{start}\n{other}")).is_none());
+        let q = latest_turn_quota(&format!("{old}\n{start}\n{fresh}\n{other}")).unwrap();
+        assert_eq!(q.five_hour_remaining_pct, Some(53));
+    }
+
+    #[test]
+    fn rollout_is_scoped_to_session_even_with_wrong_hint() {
+        let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let day = root.join("2026/12/22");
+        std::fs::create_dir_all(&day).unwrap();
+        let id = Uuid::new_v4().to_string();
+        let file = day.join(format!("rollout-date-{id}.jsonl"));
+        std::fs::write(&file, "").unwrap();
+        assert!(find_rollout(&root, "other", Some(&file)).is_none());
+        assert_eq!(find_rollout(&root, &id, None), Some(file.clone()));
+        std::fs::remove_file(file).unwrap();
+        for dir in [day, root.join("2026/12"), root.join("2026"), root] {
+            std::fs::remove_dir(dir).unwrap();
+        }
+    }
 
     #[test]
     fn parses_codex_subscription_rate_limits() {

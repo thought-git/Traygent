@@ -19,8 +19,28 @@ public partial class App : Application
     private Process? _managedHubProcess;
     private Mutex? _singleInstanceMutex;
 
+    private readonly string? _previewLanguage;
+    private static bool Preview => Environment.GetCommandLineArgs().Contains("--ui-preview");
     public App()
     {
+        if (Preview)
+        {
+            var root = Path.Combine(Path.GetTempPath(), "Traygent.UIPreview", Guid.NewGuid().ToString("N"));
+            Environment.SetEnvironmentVariable("TRAYGENT_DATA_DIR", root);
+            var argv = Environment.GetCommandLineArgs();
+            var index = Array.IndexOf(argv, "--ui-preview") + 1;
+            if (index < argv.Length && System.Text.RegularExpressions.Regex.IsMatch(argv[index], @"^[a-z]{2}-[A-Z]{2}$"))
+            {
+                _previewLanguage = argv[index];
+                var packs = Environment.GetEnvironmentVariable("TRAYGENT_PREVIEW_LOCALES");
+                if (!string.IsNullOrWhiteSpace(packs) && _previewLanguage is not ("zh-CN" or "en-US"))
+                {
+                    var path = Path.Combine(packs, _previewLanguage, "strings.json");
+                    Directory.CreateDirectory(Path.Combine(root, "locales"));
+                    File.Copy(path, Path.Combine(root, "locales", _previewLanguage + ".json"));
+                }
+            }
+        }
         // Only file I/O and manifest deserialization run on the worker.
         _registryReady = Task.Run(ComponentRegistry.LoadInitial);
         InitializeComponent();
@@ -56,7 +76,7 @@ public partial class App : Application
         }
 
         // Prevent accidental duplicate instances for the same scope/mode.
-        var mutexName = demoMode
+        var mutexName = Preview ? $"Local\\Traygent.Preview.{Environment.ProcessId}" : demoMode
             ? "Local\\Traygent.UI.Demo"
             : $"Local\\Traygent.UI.{(string.IsNullOrWhiteSpace(scope) ? "Default" : scope)}";
         _singleInstanceMutex = new Mutex(true, mutexName, out var createdNew);
@@ -70,6 +90,15 @@ public partial class App : Application
         try { await _registryReady; }
         catch (Exception ex) { LogError("Component startup", ex); }
         _store = new DockStore();
+        if (Preview)
+        {
+            if (_previewLanguage != null) _store.SetLanguageMode(_previewLanguage);
+            _pipeClient = new HubPipeClient($"preview-{Environment.ProcessId}");
+            _flyout = new QuickFlyoutWindow(_store, _pipeClient, new HubActions(_store, _pipeClient), preview: true);
+            _flyout.Closed += (_, _) => ShutdownApp();
+            _flyout.ShowPreview();
+            return;
+        }
         _pipeClient = new HubPipeClient(scope);
         var dispatcher = DispatcherQueue.GetForCurrentThread();
 

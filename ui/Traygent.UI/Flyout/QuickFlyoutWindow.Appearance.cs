@@ -79,6 +79,7 @@ public sealed partial class QuickFlyoutWindow
         AlertSettingsView.Visibility = Visibility.Collapsed;
         ComponentsView.Visibility = Visibility.Collapsed;
         NoticeView.Visibility = Visibility.Collapsed;
+        DiagnosticsView.Visibility = Visibility.Collapsed;
         ColorPickerView.Visibility = Visibility.Collapsed;
         AppearanceView.Visibility = Visibility.Visible;
         RefreshAppearanceView();
@@ -460,7 +461,7 @@ public sealed partial class QuickFlyoutWindow
     private async void AppearanceExport_Click(object sender, RoutedEventArgs e)
     {
         var themeName = string.IsNullOrWhiteSpace(AppearanceExportNameBox.Text)
-            ? "Custom Theme"
+            ? Loc.T("appearance.custom_theme")
             : AppearanceExportNameBox.Text.Trim();
         var author = AppearanceExportAuthorBox.Text?.Trim() ?? string.Empty;
         var safeFile = string.Concat(themeName.ToLowerInvariant().Select(c => char.IsAsciiLetterOrDigit(c) ? c : '-')).Trim('-');

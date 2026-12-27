@@ -2060,27 +2060,32 @@ public sealed class TaskbarCapsuleWindow : IDisposable
         var rightZoneEnd = Math.Max(rightZoneStart, (zones.TrayNotifyLeft - trayLeft) - pad);
         var rightAvail = Math.Max(0, rightZoneEnd - rightZoneStart);
 
-        // Apply hysteresis if currently in right zone so boundary widths don't bounce back and forth.
-        if (_preferRightZone && rightAvail >= fullW && leftAvail < fullW + hysteresis)
+        var preferCompact = string.Equals(_store.CapsuleDisplayMode, "compact", StringComparison.OrdinalIgnoreCase) && !_isDragging;
+
+        if (!preferCompact)
         {
-            return (rightZoneEnd - fullW, false, false);
+            // Apply hysteresis if currently in right zone so boundary widths don't bounce back and forth.
+            if (_preferRightZone && rightAvail >= fullW && leftAvail < fullW + hysteresis)
+            {
+                return (rightZoneEnd - fullW, false, false);
+            }
+
+            // Level 1: Full capsule on left side (at left edge if Widgets off, right after Widgets if Widgets on).
+            if (leftAvail >= fullW)
+            {
+                _preferRightZone = false;
+                return (leftZoneStart, false, false);
+            }
+
+            // Level 2: Full capsule in right gap between main icons and System Tray (also handles Left-aligned taskbar cleanly).
+            if (rightAvail >= fullW)
+            {
+                _preferRightZone = true;
+                return (rightZoneEnd - fullW, false, false);
+            }
         }
 
-        // Level 1: Full capsule on left side (at left edge if Widgets off, right after Widgets if Widgets on).
-        if (leftAvail >= fullW)
-        {
-            _preferRightZone = false;
-            return (leftZoneStart, false, false);
-        }
-
-        // Level 2: Full capsule in right gap between main icons and System Tray (also handles Left-aligned taskbar cleanly).
-        if (rightAvail >= fullW)
-        {
-            _preferRightZone = true;
-            return (rightZoneEnd - fullW, false, false);
-        }
-
-        // Level 3: Compact single-icon status badge when full capsule cannot fit on either side.
+        // Level 3: Compact single-icon status badge when preferred or full capsule cannot fit on either side.
         if (leftAvail >= compactW)
         {
             _preferRightZone = false;
@@ -2123,18 +2128,23 @@ public sealed class TaskbarCapsuleWindow : IDisposable
 
         if (pending > 0)
         {
-            var badge = pending > 9 ? "9+" : pending.ToString();
-            var bw = (badge.Length > 1 ? 18f : 15f) * s;
+            var badge = pending > 99 ? "99+" : pending.ToString();
+            var bw = (badge.Length >= 3 ? 24f : badge.Length == 2 ? 19f : 15f) * s;
             var bh = 15f * s;
             var bx = _widthPx - bw - 2f * s;
             var by = 2f * s;
             FillRoundRect(g, bx, by, bw, bh, bh / 2f, 0xFFFF6B35u);
-            DrawCenteredText(g, badge, bx, by, bw, bh, 9.5f * s, 0xFFFFFFFFu);
+            DrawCenteredText(g, badge, bx, by, bw, bh, (badge.Length >= 3 ? 8.5f : 9.5f) * s, 0xFFFFFFFFu);
         }
         else if (hasFlash)
         {
             var d = 8f * s;
             FillEllipse(g, _widthPx - d - 4f * s, _heightPx - d - 4f * s, d, d, 0xFF51D594u);
+        }
+        else if (_store.Sessions.Any(x => !DockStore.IsBackgroundSystemSession(x) && (x.State == "running" || _store.IsSessionWaitingMaskedByAutoApprove(x))))
+        {
+            var d = 8f * s;
+            FillEllipse(g, _widthPx - d - 4f * s, _heightPx - d - 4f * s, d, d, 0xFF56B4FFu);
         }
     }
 

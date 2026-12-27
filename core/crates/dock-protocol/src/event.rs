@@ -46,6 +46,8 @@ pub enum QuotaKind {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuotaSnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sampled_at: Option<String>,
     pub kind: QuotaKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub five_hour_remaining_pct: Option<u8>,
@@ -97,6 +99,8 @@ pub struct NormalizedEvent {
     pub fully_idle: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota: Option<QuotaSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_origin: Option<String>,
     #[serde(default)]
     pub capabilities: Capabilities,
 }
@@ -129,5 +133,7 @@ pub struct SessionView {
     pub last_activity_summary: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota: Option<QuotaSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_origin: Option<String>,
     pub updated_tick_ms: u64,
 }

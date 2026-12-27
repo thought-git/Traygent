@@ -3,10 +3,36 @@
   "kind": "agent-adapter",
   "id": "codex",
   "display_name": "Codex",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "author": "Traygent Official",
   "trust_tier": "official",
   "description": "OpenAI Codex PermissionRequest / PreToolUse / Stop bridge component",
+  "usage_guide": {
+    "zh-CN": "1. 首次安装或更新后，请在 Codex 内打开 /hooks 审核并信任 Traygent 钩子项。\n2. 支持权限审批、交互式问答、点击卡片直达对应会话线程，以及读取本地 rollout 日志展示 5 小时/本周剩余额度与最近一次用量。",
+    "en-US": "1. After first install or update, open /hooks inside Codex to review and trust Traygent hook entries.\n2. Supports permission approvals, interactive questions, deep-link jump to the exact thread, and local rollout reading for 5h/weekly remaining quota and last usage.",
+    "de-DE": "Nach Installation oder Update in Codex unter /hooks die Traygent-Einträge prüfen und bestätigen. Unterstützt Freigaben, Fragen, Gesprächssprünge und lokale Nutzungsdaten für 5 Stunden und Woche.",
+    "es-ES": "Tras instalar o actualizar, revisa y aprueba Traygent en /hooks de Codex. Permite aprobaciones, preguntas, acceso al hilo y lecturas locales de cuota de 5 h, semanal y uso reciente.",
+    "fr-FR": "Après installation ou mise à jour, validez Traygent dans /hooks de Codex. Approbations, questions, accès au fil et lecture locale des quotas sur 5 h et par semaine sont pris en charge.",
+    "it-IT": "Dopo installazione o aggiornamento approva Traygent in /hooks di Codex. Sono disponibili autorizzazioni, domande, accesso alla conversazione e quote locali di 5 ore e settimanali.",
+    "pt-BR": "Após instalar ou atualizar, revise e aprove o Traygent em /hooks no Codex. Suporta aprovações, perguntas, acesso à conversa e leitura local das cotas de 5 h e semanal.",
+    "ru-RU": "После установки или обновления проверьте и одобрите Traygent в /hooks Codex. Доступны разрешения, вопросы, переход к диалогу и локальные данные о расходе и квотах за 5 часов и неделю.",
+    "ja-JP": "導入・更新後に Codex の /hooks で Traygent を確認して承認してください。権限承認、質問、会話への移動、ローカルログによる 5 時間枠・週間枠と直近使用量の確認に対応します。",
+    "ko-KR": "설치 또는 업데이트 후 Codex의 /hooks에서 Traygent를 검토하고 승인하세요. 권한 승인, 질문, 대화 이동 및 로컬 로그 기반 5시간·주간 한도와 최근 사용량을 지원합니다.",
+    "zh-TW": "安裝或更新後，請在 Codex 的 /hooks 審核並信任 Traygent 掛鉤。支援權限核准、互動問答、跳至指定對話，並從本機紀錄讀取 5 小時與每週額度及最近用量。"
+  },
+  "limitations": {
+    "zh-CN": "• 每次更新适配器二进制后，Codex 会要求重新审核 hooks.json。\n• 额度为事件驱动（读取本地日志），无工具调用的纯推理阶段可能暂显示「等待刷新」。\n• 单次用量口径为最近一次调用（last_token_usage），并非账户累计消耗。",
+    "en-US": "• Updating the adapter binary requires re-reviewing hooks.json inside Codex.\n• Quota updates are event-driven from local logs; pure reasoning phases without tool calls may temporarily show 'Awaiting refresh'.\n• Per-turn token display reflects last_token_usage, not cumulative account usage.",
+    "de-DE": "Nach Adapter-Updates hooks.json erneut prüfen. Ohne Werkzeugaufrufe können Werte verzögert sein. last_token_usage zeigt nur den letzten Verbrauch.",
+    "es-ES": "Vuelve a revisar hooks.json al actualizar. Sin llamadas a herramientas puede haber retrasos. last_token_usage solo refleja el último uso.",
+    "fr-FR": "Revérifiez hooks.json après mise à jour. Sans appel d’outil, les données peuvent tarder. last_token_usage ne concerne que le dernier usage.",
+    "it-IT": "Ricontrolla hooks.json dopo l’aggiornamento. Senza strumenti le letture possono tardare. last_token_usage indica solo l’ultimo utilizzo.",
+    "pt-BR": "Revise hooks.json após atualizar. Sem chamadas de ferramentas, a atualização pode atrasar. last_token_usage indica apenas o último uso.",
+    "ru-RU": "После обновления снова проверьте hooks.json. Без вызовов инструментов данные могут запаздывать. last_token_usage отражает лишь последний расход.",
+    "ja-JP": "更新時は hooks.json の再承認が必要です。ツール未使用時は更新が遅れる場合があります。last_token_usage は直近の使用量です。",
+    "ko-KR": "업데이트 후 hooks.json을 다시 승인하세요. 도구 호출이 없으면 갱신이 늦을 수 있습니다. last_token_usage는 최근 사용량입니다.",
+    "zh-TW": "更新介接元件後須重新審核 hooks.json。未呼叫工具時更新可能延遲。last_token_usage 僅代表最近一次用量。"
+  },
   "min_core_version": "0.1.0",
   "protocol_version": 1,
   "tested_host_versions": "codex-cli 0.175+ / Codex Desktop",
@@ -50,12 +76,23 @@
     }
   },
   "window_match": {
-    "process_names": ["ChatGPT.exe", "codex.exe", "WindowsTerminal.exe"],
-    "identify_process_names": ["codex.exe"],
-    "identify_path_rules": [
-      { "process_name": "ChatGPT.exe", "path_contains": "OpenAI.Codex" }
+    "process_names": [
+      "ChatGPT.exe",
+      "codex.exe",
+      "WindowsTerminal.exe"
     ],
-    "path_bonus_keywords": ["OpenAI.Codex"],
+    "identify_process_names": [
+      "codex.exe"
+    ],
+    "identify_path_rules": [
+      {
+        "process_name": "ChatGPT.exe",
+        "path_contains": "OpenAI.Codex"
+      }
+    ],
+    "path_bonus_keywords": [
+      "OpenAI.Codex"
+    ],
     "deep_link_template": "codex://threads/{session_id}",
     "wake_uri": "codex://",
     "appx_family_prefix": "OpenAI.Codex_2p2nqsd0c76g0",
