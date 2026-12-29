@@ -646,7 +646,7 @@ export function apply(ctx, config = {}) {
       JSON.stringify(
         {
           plugin: name,
-          version: '1.0.3',
+          version: '1.0.4',
           loadedAt: new Date().toISOString(),
           hookExe,
           hookExists: Boolean(hookExe),

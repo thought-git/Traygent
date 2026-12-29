@@ -530,5 +530,14 @@
   "comp.about_midnight_aurora": "深蓝背景和极光青色点缀",
   "comp.about_language": "{0} 界面语言包",
   "card.reply_prefix": "用户已在 Traygent 中回复，请按以下答复继续，不要重复调用 ask_question。",
-  "appearance.export_description": "由 {0} 使用 Traygent 外观工作室导出"
+  "appearance.export_description": "由 {0} 使用 Traygent 外观工作室导出",
+  "settings.backdrop_label": "浮窗材质",
+  "settings.backdrop_acrylic": "亚克力",
+  "settings.backdrop_mica": "云母 (Mica)",
+  "comp.btn_install_generic": "安装",
+  "comp.btn_update_all": "一键更新全部 ({0})",
+  "comp.progress_single": "正在安装 / 更新 {0} (v{1})…",
+  "comp.progress_batch": "正在更新 {0} ({1}/{2})…",
+  "comp.toast_updated_all_ok": "已全部更新完成（共 {0} 个组件）",
+  "comp.toast_updated_all_partial": "批量更新完成：成功 {0} 个，失败 {1} 个"
 }

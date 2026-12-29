@@ -530,5 +530,14 @@
   "comp.about_midnight_aurora": "Midnight blue with cyan accents",
   "comp.about_language": "{0} interface language pack",
   "card.reply_prefix": "The user replied in Traygent. Continue with the answers below without repeating ask_question.",
-  "appearance.export_description": "Exported from Traygent Appearance Studio by {0}"
+  "appearance.export_description": "Exported from Traygent Appearance Studio by {0}",
+  "settings.backdrop_label": "Flyout Material",
+  "settings.backdrop_acrylic": "Acrylic",
+  "settings.backdrop_mica": "Mica",
+  "comp.btn_install_generic": "Install",
+  "comp.btn_update_all": "Update All ({0})",
+  "comp.progress_single": "Installing / updating {0} (v{1})…",
+  "comp.progress_batch": "Updating {0} ({1}/{2})…",
+  "comp.toast_updated_all_ok": "Updated all {0} component(s)",
+  "comp.toast_updated_all_partial": "Batch update finished: {0} succeeded, {1} failed"
 }

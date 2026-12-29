@@ -141,14 +141,14 @@
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <ToggleButton x:Name="FilterToggle" Grid.Column="4" Width="32" Padding="0"
-                                      Style="{StaticResource SubtleIconToggleStyle}" Click="FilterToggle_Click">
-                            <FontIcon x:Name="FilterIcon" FontSize="13" Glyph="&#xE71C;" />
-                        </ToggleButton>
                         <Button x:Name="TabAll" Grid.Column="0" Style="{StaticResource SegmentedTabActiveStyle}" Content="All" Click="Tab_Click" Tag="all" />
                         <Button x:Name="TabPending" Grid.Column="1" Style="{StaticResource SegmentedTabStyle}" Content="Pending" Click="Tab_Click" Tag="pending" />
                         <Button x:Name="TabResults" Grid.Column="2" Style="{StaticResource SegmentedTabStyle}" Content="Results" Click="Tab_Click" Tag="results" />
                         <Button x:Name="TabRunning" Grid.Column="3" Style="{StaticResource SegmentedTabStyle}" Content="Running" Click="Tab_Click" Tag="running" />
+                        <ToggleButton x:Name="FilterToggle" Grid.Column="4" Width="32" Padding="0"
+                                      Style="{StaticResource SubtleIconToggleStyle}" Click="FilterToggle_Click">
+                            <FontIcon x:Name="FilterIcon" FontSize="13" Glyph="&#xE71C;" />
+                        </ToggleButton>
                     </Grid>
                 </Border>
 
@@ -424,6 +424,25 @@
                                                 <Button x:Name="ThemeSystemBtn" Grid.Column="0" Style="{StaticResource SegmentedTabStyle}" Content="System" Tag="system" Click="ThemeMode_Click" />
                                                 <Button x:Name="ThemeLightBtn" Grid.Column="1" Style="{StaticResource SegmentedTabStyle}" Content="Light" Tag="light" Click="ThemeMode_Click" />
                                                 <Button x:Name="ThemeDarkBtn" Grid.Column="2" Style="{StaticResource SegmentedTabStyle}" Content="Dark" Tag="dark" Click="ThemeMode_Click" />
+                                            </Grid>
+                                        </Border>
+                                    </StackPanel>
+
+                                    <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+
+                                    <!-- Backdrop Material (Acrylic / Mica) -->
+                                    <StackPanel Spacing="6">
+                                        <TextBlock x:Name="SettingsBackdropLabel" Text="Flyout Material" FontSize="13" FontWeight="SemiBold" />
+                                        <Border Padding="3" CornerRadius="8"
+                                                Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
+                                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                                            <Grid ColumnSpacing="2">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="*" />
+                                                </Grid.ColumnDefinitions>
+                                                <Button x:Name="BackdropAcrylicBtn" Grid.Column="0" Style="{StaticResource SegmentedTabStyle}" Content="Acrylic" Tag="acrylic" Click="BackdropMaterial_Click" />
+                                                <Button x:Name="BackdropMicaBtn" Grid.Column="1" Style="{StaticResource SegmentedTabStyle}" Content="Mica" Tag="mica" Click="BackdropMaterial_Click" />
                                             </Grid>
                                         </Border>
                                     </StackPanel>
@@ -781,7 +800,7 @@
                             <TextBlock x:Name="SettingsFooterTip" Text="Tip: Drag icons on the taskbar capsule to reorder"
                                        FontSize="11" TextWrapping="Wrap" TextAlignment="Center"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                            <TextBlock Text="Traygent v1.0.3"
+                            <TextBlock Text="Traygent v1.0.4"
                                        FontSize="11" TextAlignment="Center" Opacity="0.72"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                         </StackPanel>
@@ -908,6 +927,19 @@
                             </StackPanel>
                         </Button>
                     </Grid>
+                    <Button x:Name="CompUpdateAllBtn" Visibility="Collapsed" HorizontalAlignment="Stretch"
+                            Style="{StaticResource AccentButtonStyle}" CornerRadius="6" Padding="8,6"
+                            Click="UpdateAllComponents_Click">
+                        <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <FontIcon Glyph="&#xE896;" FontSize="11.5" VerticalAlignment="Center" />
+                            <TextBlock x:Name="CompUpdateAllLabel" Text="Update All" FontSize="12" FontWeight="SemiBold" TextLineBounds="Tight" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                    <StackPanel x:Name="CompUpdateProgressHost" Visibility="Collapsed" Spacing="4">
+                        <TextBlock x:Name="CompUpdateProgressText" FontSize="11" TextWrapping="Wrap"
+                                   Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                        <ProgressBar x:Name="CompUpdateProgressBar" Minimum="0" Maximum="100" Value="0" Height="4" />
+                    </StackPanel>
                     <TextBlock x:Name="CompRegistryStatusText" FontSize="11" TextWrapping="Wrap"
                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                 </StackPanel>

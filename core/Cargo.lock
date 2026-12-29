@@ -22,7 +22,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "dock-adapters"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "dock-protocol",
  "serde",
@@ -33,7 +33,7 @@ dependencies = [
 
 [[package]]
 name = "dock-ctl"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "dock-protocol",
  "serde",
@@ -43,7 +43,7 @@ dependencies = [
 
 [[package]]
 name = "dock-hook"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "dock-adapters",
  "dock-ipc",
@@ -55,7 +55,7 @@ dependencies = [
 
 [[package]]
 name = "dock-hub"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "dock-ipc",
  "dock-policy",
@@ -68,7 +68,7 @@ dependencies = [
 
 [[package]]
 name = "dock-ipc"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "dock-protocol",
  "thiserror",
@@ -77,7 +77,7 @@ dependencies = [
 
 [[package]]
 name = "dock-policy"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "dock-protocol",
  "serde",
@@ -85,7 +85,7 @@ dependencies = [
 
 [[package]]
 name = "dock-protocol"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -95,7 +95,7 @@ dependencies = [
 
 [[package]]
 name = "dock-sim"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "dock-adapters",
  "dock-ctl",

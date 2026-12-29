@@ -32,6 +32,120 @@ public sealed partial class QuickFlyoutWindow
         CompImportLabel.Text = Loc.T("comp.import_pkg");
         CompDiagAllLabel.Text = Loc.T("diag.btn_short");
         UpdateCompTabStyles();
+        UpdateUpdateAllButton();
+    }
+
+    private List<RegistryComponentDto> GetUpdatableComponents()
+    {
+        var list = new List<RegistryComponentDto>();
+        if (_cachedRegistry is null) return list;
+        foreach (var reg in _cachedRegistry.Components)
+        {
+            var inst = _installedComps.FirstOrDefault(x =>
+                string.Equals(x.Kind, reg.Kind, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(x.Id, reg.Id, StringComparison.OrdinalIgnoreCase));
+            if (inst is not null
+                && ComponentManagerClient.IsNewerVersion(reg.Version, inst.ActiveVersion)
+                && ComponentManagerClient.CheckCompatibility(reg.MinCoreVersion, reg.ProtocolVersion).Compatible)
+            {
+                list.Add(reg);
+            }
+        }
+        return list;
+    }
+
+    private void UpdateUpdateAllButton()
+    {
+        var updatable = GetUpdatableComponents();
+        if (updatable.Count > 0)
+        {
+            CompUpdateAllLabel.Text = Loc.F("comp.btn_update_all", updatable.Count);
+            CompUpdateAllBtn.Visibility = Visibility.Visible;
+            CompUpdateAllBtn.IsEnabled = !_compBusy;
+        }
+        else
+        {
+            CompUpdateAllBtn.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void ShowCompProgress(string message, double? percent = null)
+    {
+        CompUpdateProgressText.Text = message;
+        if (percent.HasValue)
+        {
+            CompUpdateProgressBar.IsIndeterminate = false;
+            CompUpdateProgressBar.Value = Math.Clamp(percent.Value, 0, 100);
+        }
+        else
+        {
+            CompUpdateProgressBar.IsIndeterminate = true;
+        }
+        CompUpdateProgressHost.Visibility = Visibility.Visible;
+    }
+
+    private void HideCompProgress()
+    {
+        CompUpdateProgressHost.Visibility = Visibility.Collapsed;
+        CompUpdateProgressBar.IsIndeterminate = false;
+        CompUpdateProgressBar.Value = 0;
+    }
+
+    private async void UpdateAllComponents_Click(object sender, RoutedEventArgs e)
+    {
+        if (_compBusy) return;
+        var targets = GetUpdatableComponents();
+        if (targets.Count == 0) return;
+
+        _compBusy = true;
+        CompCheckUpdatesBtn.IsEnabled = false;
+        CompImportBtn.IsEnabled = false;
+        CompUpdateAllBtn.IsEnabled = false;
+        var okCount = 0;
+        var failCount = 0;
+        try
+        {
+            for (var i = 0; i < targets.Count; i++)
+            {
+                var entry = targets[i];
+                var label = LocalizedComponentName(entry.Id, entry.DisplayName);
+                ShowCompProgress(
+                    Loc.F("comp.progress_batch", label, i + 1, targets.Count),
+                    (i * 100.0) / targets.Count);
+                try
+                {
+                    var res = await ComponentManagerClient.InstallFromRegistryAsync(entry, _cachedRegistrySource);
+                    if (res.Ok) okCount++;
+                    else failCount++;
+                }
+                catch
+                {
+                    failCount++;
+                }
+                ShowCompProgress(
+                    Loc.F("comp.progress_batch", label, i + 1, targets.Count),
+                    ((i + 1) * 100.0) / targets.Count);
+            }
+
+            if (okCount > 0)
+            {
+                ComponentRegistry.Reload();
+            }
+            await ReloadComponentsCoreAsync(fetchRegistry: false, notifyUser: false);
+            RefreshSettingsView(probeAgents: true);
+            RefreshUi();
+            ShowToast(failCount == 0
+                ? Loc.F("comp.toast_updated_all_ok", okCount)
+                : Loc.F("comp.toast_updated_all_partial", okCount, failCount));
+        }
+        finally
+        {
+            HideCompProgress();
+            _compBusy = false;
+            CompCheckUpdatesBtn.IsEnabled = true;
+            CompImportBtn.IsEnabled = true;
+            UpdateUpdateAllButton();
+        }
     }
 
     private void UpdateCompTabStyles()
@@ -278,6 +392,7 @@ public sealed partial class QuickFlyoutWindow
             }
         }
         UpdateRegistryStatusBanner();
+        UpdateUpdateAllButton();
         RenderComponentsList();
     }
 
@@ -557,8 +672,8 @@ public sealed partial class QuickFlyoutWindow
             body.Children.Add(pathTb);
         }
 
-        // Row 3: Action buttons
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        // Row 3: Action buttons (auto-wrapping flow layout with uniform bordered buttons)
+        var actions = new SimpleWrapPanel { HorizontalSpacing = 6, VerticalSpacing = 6 };
         var accentStyle = Application.Current.Resources.TryGetValue("AccentButtonStyle", out var accObj) ? accObj as Style : null;
         if (inst is null && rem is not null)
         {
@@ -570,7 +685,9 @@ public sealed partial class QuickFlyoutWindow
                 CornerRadius = new CornerRadius(6),
                 Content = new TextBlock
                 {
-                    Text = isAgent ? Loc.T("comp.btn_install") : Loc.T("comp.btn_install_locale"),
+                    Text = isAgent
+                        ? Loc.T("comp.btn_install")
+                        : (isLocale ? Loc.T("comp.btn_install_locale") : Loc.T("comp.btn_install_generic")),
                     FontSize = 11.5,
                     TextTrimming = TextTrimming.CharacterEllipsis,
                     TextLineBounds = TextLineBounds.Tight
@@ -776,14 +893,13 @@ public sealed partial class QuickFlyoutWindow
                 {
                     var clearExeBtn = new Button
                     {
-                        Style = (Style)Application.Current.Resources["SubtleIconButtonStyle"],
-                        Padding = new Thickness(8, 5, 8, 5),
+                        Padding = new Thickness(9, 5, 9, 5),
+                        CornerRadius = new CornerRadius(6),
                         Content = new TextBlock
                         {
                             Text = Loc.T("comp.btn_clear_exe"),
                             FontSize = 11.5,
-                            TextLineBounds = TextLineBounds.Tight,
-                            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+                            TextLineBounds = TextLineBounds.Tight
                         }
                     };
                     clearExeBtn.Click += (_, _) =>
@@ -817,8 +933,11 @@ public sealed partial class QuickFlyoutWindow
             var isArmed = _armedUninstallKey == armKey;
             var rmBtn = new Button
             {
-                Style = (Style)Application.Current.Resources["SubtleIconButtonStyle"],
                 Padding = new Thickness(9, 5, 9, 5),
+                CornerRadius = new CornerRadius(6),
+                BorderBrush = isArmed
+                    ? new SolidColorBrush(Windows.UI.Color.FromArgb(180, 232, 90, 99))
+                    : (Brush)Application.Current.Resources["ControlStrokeColorDefaultBrush"],
                 Content = new TextBlock
                 {
                     Text = isArmed ? Loc.T("comp.btn_uninstall_confirm") : Loc.T("comp.btn_uninstall"),
@@ -826,7 +945,7 @@ public sealed partial class QuickFlyoutWindow
                     TextLineBounds = TextLineBounds.Tight,
                     Foreground = isArmed
                         ? new SolidColorBrush(Windows.UI.Color.FromArgb(255, 232, 90, 99))
-                        : (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+                        : (Brush)Application.Current.Resources["TextFillColorPrimaryBrush"]
                 }
             };
             rmBtn.Click += async (_, _) =>
@@ -866,8 +985,8 @@ public sealed partial class QuickFlyoutWindow
             var expanded = _expandedCompDocs.Contains(docKey);
             var guideBtn = new Button
             {
-                Style = (Style)Application.Current.Resources["SubtleIconButtonStyle"],
-                Padding = new Thickness(8, 5, 8, 5),
+                Padding = new Thickness(9, 5, 9, 5),
+                CornerRadius = new CornerRadius(6),
                 Content = new TextBlock
                 {
                     Text = expanded ? Loc.T("comp.btn_guide_hide") : Loc.T("comp.btn_guide"),
@@ -1122,6 +1241,9 @@ public sealed partial class QuickFlyoutWindow
         _compBusy = true;
         CompCheckUpdatesBtn.IsEnabled = false;
         CompImportBtn.IsEnabled = false;
+        CompUpdateAllBtn.IsEnabled = false;
+        var label = LocalizedComponentName(entry.Id, entry.DisplayName);
+        ShowCompProgress(Loc.F("comp.progress_single", label, entry.Version));
         try
         {
             var res = await ComponentManagerClient.InstallFromRegistryAsync(entry, _cachedRegistrySource);
@@ -1131,9 +1253,9 @@ public sealed partial class QuickFlyoutWindow
                 var notice = PickLocalizedNotice(res.PostInstallNotice);
                 ShowToast(!string.IsNullOrWhiteSpace(notice)
                     ? notice!
-                    : Loc.F("comp.toast_installed", LocalizedComponentName(entry.Id, entry.DisplayName), entry.Version));
+                    : Loc.F("comp.toast_installed", label, entry.Version));
                 await ReloadComponentsCoreAsync(fetchRegistry: false, notifyUser: false);
-                RefreshSettingsView();
+                RefreshSettingsView(probeAgents: true);
                 RefreshUi();
             }
             else
@@ -1147,9 +1269,11 @@ public sealed partial class QuickFlyoutWindow
         }
         finally
         {
+            HideCompProgress();
             _compBusy = false;
             CompCheckUpdatesBtn.IsEnabled = true;
             CompImportBtn.IsEnabled = true;
+            UpdateUpdateAllButton();
         }
     }
 

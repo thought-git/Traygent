@@ -78,7 +78,7 @@ public sealed partial class QuickFlyoutWindow
         }
         try
         {
-            var text = BridgeProbe.BuildRedactedSummary("1.0.3", _lastDiagReports, Loc.T,
+            var text = BridgeProbe.BuildRedactedSummary("1.0.4", _lastDiagReports, Loc.T,
                 (key, arg) => Loc.F(key, arg), report => ResolveDiagOverallBadge(report).Label);
             var dp = new DataPackage();
             dp.SetText(text);

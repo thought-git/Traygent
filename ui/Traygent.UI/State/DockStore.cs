@@ -77,6 +77,7 @@ public sealed class DockStore
         public int NoticeAcknowledgedVersion { get; set; }
         public int SoundVolumePercent { get; set; } = 80;
         public string ThemeMode { get; set; } = "system";
+        public string BackdropMaterial { get; set; } = "acrylic";
         public string? ActiveThemePackId { get; set; }
         public CustomAppearanceDto? CustomAppearance { get; set; }
         public string LanguageMode { get; set; } = "system";
@@ -103,6 +104,7 @@ public sealed class DockStore
     public bool NeedsFirstRunNotice => NoticeAcknowledgedVersion < CurrentNoticeVersion;
     public int SoundVolumePercent { get; private set; } = 80;
     public string ThemeMode { get; private set; } = "system";
+    public string BackdropMaterial { get; private set; } = "acrylic";
     public string? ActiveThemePackId { get; private set; }
     public CustomAppearanceDto CustomAppearance { get; private set; } = new();
     public int AppearanceRevision { get; private set; }
@@ -454,6 +456,15 @@ public sealed class DockStore
         StateChanged?.Invoke();
     }
 
+    public void SetBackdropMaterial(string material)
+    {
+        var normalized = string.Equals(material, "mica", StringComparison.OrdinalIgnoreCase) ? "mica" : "acrylic";
+        if (string.Equals(BackdropMaterial, normalized, StringComparison.OrdinalIgnoreCase)) return;
+        BackdropMaterial = normalized;
+        SavePrefs();
+        StateChanged?.Invoke();
+    }
+
     public void SetLanguageMode(string mode)
     {
         var normalized = Loc.IsKnownLocale(mode) ? mode : "system";
@@ -696,6 +707,7 @@ public sealed class DockStore
             NoticeAcknowledgedVersion = prefs.NoticeAcknowledgedVersion;
             SoundVolumePercent = Math.Clamp(prefs.SoundVolumePercent, 0, 100);
             ThemeMode = prefs.ThemeMode is "light" or "dark" ? prefs.ThemeMode : "system";
+            BackdropMaterial = string.Equals(prefs.BackdropMaterial, "mica", StringComparison.OrdinalIgnoreCase) ? "mica" : "acrylic";
             ActiveThemePackId = string.IsNullOrWhiteSpace(prefs.ActiveThemePackId) ? null : prefs.ActiveThemePackId.Trim();
             if (prefs.CustomAppearance is not null)
             {
@@ -797,6 +809,7 @@ public sealed class DockStore
                 NoticeAcknowledgedVersion = NoticeAcknowledgedVersion,
                 SoundVolumePercent = SoundVolumePercent,
                 ThemeMode = ThemeMode,
+                BackdropMaterial = BackdropMaterial,
                 ActiveThemePackId = ActiveThemePackId,
                 CustomAppearance = CustomAppearance,
                 LanguageMode = LanguageMode,

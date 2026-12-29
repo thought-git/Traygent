@@ -90,6 +90,23 @@ public sealed partial class QuickFlyoutWindow : Window
         {
             foreach (var update in _insightUpdates) update();
         };
+        _unfocusedEscTimer.Tick += (_, _) =>
+        {
+            if (!_store.FlyoutVisible)
+            {
+                _unfocusedEscTimer.Stop();
+                return;
+            }
+            var escDown = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
+            var justPressed = escDown && !_escWasDown;
+            _escWasDown = escDown;
+            if (!justPressed || IsPinned || _dialogOpen || _editingTextInput) return;
+            // Fallback for elevated/exclusive-fullscreen foreground windows where UIPI blocks WH_KEYBOARD_LL.
+            if (Win32Shell.GetCurrentForegroundWindow() != _hwnd)
+            {
+                HandleEscapePressed();
+            }
+        };
         _pipe = pipe;
         _actions = actions;
         SessionSearch.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) =>
@@ -113,7 +130,7 @@ public sealed partial class QuickFlyoutWindow : Window
         _keyboardHookProc = OnLowLevelKeyboard;
         _subclassWndProc = FlyoutWndProc;
 
-        SystemBackdrop = new DesktopAcrylicBackdrop();
+        SystemBackdrop = CreateConfiguredBackdrop();
 
         _hwnd = WindowNative.GetWindowHandle(this);
         _origWndProc = SetWindowLongPtrW(_hwnd, GWLP_WNDPROC, Marshal.GetFunctionPointerForDelegate(_subclassWndProc));
@@ -191,6 +208,7 @@ public sealed partial class QuickFlyoutWindow : Window
         SettingsBackLabel.Text = Loc.T("common.back");
         SettingsAppearanceTitle.Text = Loc.T("settings.section_appearance");
         SettingsThemeLabel.Text = Loc.T("settings.theme_label");
+        SettingsBackdropLabel.Text = Loc.T("settings.backdrop_label");
         SettingsLanguageLabel.Text = Loc.T("settings.language_label");
         SettingsFontLabel.Text = Loc.T("settings.font_label");
         SettingsCapsuleModeLabel.Text = Loc.T("settings.capsule_mode_label");
@@ -258,6 +276,7 @@ public sealed partial class QuickFlyoutWindow : Window
             Win32Shell.SetWindowImmersiveDarkMode(_hwnd, _store.ResolveIsDarkFlyout());
             _quickLaunchIconCache.Clear();
         }
+        ApplyBackdropMaterial(_store.ResolveIsDarkFlyout());
 
         if (_appliedAppearanceRevision != _store.AppearanceRevision)
         {
@@ -573,8 +592,12 @@ public sealed partial class QuickFlyoutWindow : Window
             Win32Shell.DismissStartMenu();
             _appWindow.Show(true);
             _ = Win32Shell.TryForceForeground(_hwnd);
+            // Retry foreground once after Start Menu finishes dismissing (common over fullscreen apps).
+            _ = RetryForegroundAfterStartDismissAsync();
         }
         InstallFlyoutInputHooks();
+        _escWasDown = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
+        if (!_unfocusedEscTimer.IsEnabled) _unfocusedEscTimer.Start();
 
         // Displaying completed/error results in the flyout automatically marks them as read
         // (pending approval cards remain untouched until explicitly decided).
@@ -582,6 +605,17 @@ public sealed partial class QuickFlyoutWindow : Window
         {
             _store.MarkLocalResultsRead();
             _ = _actions.MarkResultsReadOnHubAsync();
+        }
+    }
+
+    private async Task RetryForegroundAfterStartDismissAsync()
+    {
+        await Task.Delay(70);
+        if (!_store.FlyoutVisible || _dialogOpen) return;
+        var fgNow = Win32Shell.GetCurrentForegroundWindow();
+        if (fgNow == 0 || fgNow == _capsuleHwnd || Win32Shell.IsTaskbarWindow(fgNow) || Win32Shell.IsStartOrSearchOverlayWindow(fgNow))
+        {
+            _ = Win32Shell.TryForceForeground(_hwnd);
         }
     }
 
@@ -599,6 +633,7 @@ public sealed partial class QuickFlyoutWindow : Window
         if (_preview) { Close(); return; }
         ExitTextInputMode(restoreTaskbarHold: false);
         UninstallFlyoutInputHooks();
+        _unfocusedEscTimer.Stop();
         _insightTimer.Stop();
         _insightUpdates.Clear();
         _store.FlyoutVisible = false;
@@ -909,7 +944,7 @@ public sealed partial class QuickFlyoutWindow : Window
 
         if (SettingsView.Visibility == Visibility.Visible)
         {
-            RefreshSettingsView();
+            RefreshSettingsView(probeAgents: false);
         }
     }
 
@@ -995,7 +1030,13 @@ public sealed partial class QuickFlyoutWindow : Window
             var filtering = SessionSearch.Text.Length > 0 || ProjectFilter.SelectedIndex > 0 || LowQuotaFilter.IsChecked == true;
             FilterToggle.Visibility = _activeTab != "pending" && (sessions.Count > 0 || filtering)
                 ? Visibility.Visible : Visibility.Collapsed;
-            ToolTipService.SetToolTip(FilterToggle, Loc.T(filtering ? "view.filtered" : "view.filters"));
+        var filterTip = Loc.T(filtering ? "view.filtered" : "view.filters");
+        if (!string.Equals(_lastFilterTooltip, filterTip, StringComparison.Ordinal))
+        {
+            _lastFilterTooltip = filterTip;
+            ToolTipService.SetPlacement(FilterToggle, Microsoft.UI.Xaml.Controls.Primitives.PlacementMode.Top);
+            ToolTipService.SetToolTip(FilterToggle, filterTip);
+        }
             ClearFilters.Visibility = filtering ? Visibility.Visible : Visibility.Collapsed;
             ToolTipService.SetToolTip(ClearFilters, Loc.T("view.reset"));
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(ClearFilters, Loc.T("view.reset"));
@@ -2007,6 +2048,8 @@ public sealed partial class QuickFlyoutWindow : Window
     }
 
     private readonly DispatcherTimer _insightTimer = new() { Interval = TimeSpan.FromSeconds(15) };
+    private readonly DispatcherTimer _unfocusedEscTimer = new() { Interval = TimeSpan.FromMilliseconds(80) };
+    private bool _escWasDown;
     private readonly List<Action> _insightUpdates = new();
 
     private void AddActivityDetails(StackPanel card, Grid header, SessionViewDto session, string summary, bool expanded)
@@ -2963,7 +3006,7 @@ public sealed partial class QuickFlyoutWindow : Window
         NoticeView.Visibility = Visibility.Collapsed;
         DiagnosticsView.Visibility = Visibility.Collapsed;
         SettingsView.Visibility = Visibility.Visible;
-        RefreshSettingsView();
+        RefreshSettingsView(probeAgents: true);
         var targetOffset = Math.Max(0, preserveScrollOffset);
         SettingsScrollViewer.ChangeView(null, targetOffset, null, disableAnimation: true);
         DispatcherQueue.TryEnqueue(() => SettingsScrollViewer.ChangeView(null, targetOffset, null, disableAnimation: true));
@@ -3175,7 +3218,11 @@ public sealed partial class QuickFlyoutWindow : Window
         ShowToast(Loc.T("toast.alert_action_sound"));
     }
 
-    private void RefreshSettingsView()
+    private string? _lastFilterTooltip;
+    private List<Win32Shell.AgentBridgeStatus> _cachedSettingsBridges = [];
+    private bool _settingsProbeRunning;
+
+    private void RefreshSettingsView(bool probeAgents = false)
     {
         _syncingSettings = true;
         try
@@ -3189,6 +3236,11 @@ public sealed partial class QuickFlyoutWindow : Window
             ThemeSystemBtn.Content = BuildCenteredTabLabel(Loc.T("settings.theme_system"));
             ThemeLightBtn.Content = BuildCenteredTabLabel(Loc.T("settings.theme_light"));
             ThemeDarkBtn.Content = BuildCenteredTabLabel(Loc.T("settings.theme_dark"));
+
+            BackdropAcrylicBtn.Style = _store.BackdropMaterial != "mica" ? activeStyle : normalStyle;
+            BackdropMicaBtn.Style = _store.BackdropMaterial == "mica" ? activeStyle : normalStyle;
+            BackdropAcrylicBtn.Content = BuildCenteredTabLabel(Loc.T("settings.backdrop_acrylic"));
+            BackdropMicaBtn.Content = BuildCenteredTabLabel(Loc.T("settings.backdrop_mica"));
 
             LangSystemBtn.Style = _store.LanguageMode == "system" ? activeStyle : normalStyle;
             LangZhBtn.Style = _store.LanguageMode == "zh-CN" ? activeStyle : normalStyle;
@@ -3246,7 +3298,14 @@ public sealed partial class QuickFlyoutWindow : Window
             SettingsAgStrictSwitch.IsOn = _store.AntigravityStrictReview;
             SettingsSkipAckSwitch.IsOn = _store.SkipHighRiskAck;
 
-            RefreshSettingsAgentsPanel();
+            if (probeAgents || _cachedSettingsBridges.Count == 0)
+            {
+                _ = RefreshSettingsAgentsPanelAsync();
+            }
+            else
+            {
+                RenderSettingsAgentsPanel(_cachedSettingsBridges);
+            }
         }
         finally
         {
@@ -3254,10 +3313,31 @@ public sealed partial class QuickFlyoutWindow : Window
         }
     }
 
-    private void RefreshSettingsAgentsPanel()
+    private async Task RefreshSettingsAgentsPanelAsync()
+    {
+        if (_settingsProbeRunning) return;
+        _settingsProbeRunning = true;
+        try
+        {
+            var bridges = await Task.Run(() => Win32Shell.ProbeAgentBridgesFast());
+            _cachedSettingsBridges = bridges;
+            if (SettingsView.Visibility == Visibility.Visible)
+            {
+                RenderSettingsAgentsPanel(bridges);
+            }
+        }
+        catch { }
+        finally
+        {
+            _settingsProbeRunning = false;
+        }
+    }
+
+    private void RefreshSettingsAgentsPanel() => _ = RefreshSettingsAgentsPanelAsync();
+
+    private void RenderSettingsAgentsPanel(List<Win32Shell.AgentBridgeStatus> bridges)
     {
         SettingsAgentsPanel.Children.Clear();
-        var bridges = Win32Shell.ProbeAgentBridgesFast();
         for (var i = 0; i < bridges.Count; i++)
         {
             var b = bridges[i];
@@ -3343,9 +3423,64 @@ public sealed partial class QuickFlyoutWindow : Window
     {
         if (sender is Button { Tag: string mode })
         {
+            if (string.Equals(_store.ThemeMode, mode, StringComparison.OrdinalIgnoreCase)) return;
             _store.SetThemeMode(mode);
             ApplyThemeAndFont();
-            RefreshSettingsView();
+            RefreshSettingsView(probeAgents: false);
+        }
+    }
+
+    private string? _appliedBackdropKey;
+
+    private SystemBackdrop CreateConfiguredBackdrop()
+    {
+        var isDark = _store.ResolveIsDarkFlyout();
+        if (string.Equals(_store.BackdropMaterial, "mica", StringComparison.OrdinalIgnoreCase)
+            && Microsoft.UI.Composition.SystemBackdrops.MicaController.IsSupported())
+        {
+            _appliedBackdropKey = $"mica:{isDark}";
+            return new MicaBackdrop { Kind = Microsoft.UI.Composition.SystemBackdrops.MicaKind.BaseAlt };
+        }
+        _appliedBackdropKey = $"acrylic:{isDark}";
+        return new TunedAcrylicBackdrop(isDark);
+    }
+
+    private void ApplyBackdropMaterial(bool isDark)
+    {
+        try
+        {
+            var wantMica = string.Equals(_store.BackdropMaterial, "mica", StringComparison.OrdinalIgnoreCase)
+                && Microsoft.UI.Composition.SystemBackdrops.MicaController.IsSupported();
+            var key = $"{(wantMica ? "mica" : "acrylic")}:{isDark}";
+            if (string.Equals(_appliedBackdropKey, key, StringComparison.Ordinal)) return;
+            _appliedBackdropKey = key;
+            if (wantMica)
+            {
+                if (SystemBackdrop is not MicaBackdrop)
+                {
+                    SystemBackdrop = new MicaBackdrop { Kind = Microsoft.UI.Composition.SystemBackdrops.MicaKind.BaseAlt };
+                }
+            }
+            else if (SystemBackdrop is TunedAcrylicBackdrop existing)
+            {
+                existing.UpdateTheme(isDark);
+            }
+            else
+            {
+                SystemBackdrop = new TunedAcrylicBackdrop(isDark);
+            }
+        }
+        catch { }
+    }
+
+    private void BackdropMaterial_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string material })
+        {
+            if (string.Equals(_store.BackdropMaterial, material, StringComparison.OrdinalIgnoreCase)) return;
+            _store.SetBackdropMaterial(material);
+            ApplyThemeAndFont();
+            RefreshSettingsView(probeAgents: false);
         }
     }
 
@@ -3861,6 +3996,9 @@ public sealed partial class QuickFlyoutWindow : Window
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool UnhookWindowsHookEx(nint hhk);
+
+    [DllImport("user32.dll")]
+    private static extern short GetAsyncKeyState(int vKey);
 
     [DllImport("user32.dll")]
     private static extern nint CallNextHookEx(nint hhk, int nCode, nint wParam, nint lParam);

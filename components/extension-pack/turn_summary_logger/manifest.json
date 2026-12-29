@@ -3,7 +3,7 @@
   "kind": "extension-pack",
   "id": "turn_summary_logger",
   "display_name": "对话完成日报 · Turn Logger",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "author": "Traygent Official",
   "trust_tier": "official",
   "description": "Appends a Markdown summary (agent, project, turn usage & remaining quota) on every completed turn",
