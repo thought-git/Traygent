@@ -1,8 +1,8 @@
 ; Traygent Windows 11 Installer (Inno Setup 6+)
-; Build via: iscc /DAppVersion=1.0.4 /DSourceDir="..\dist\staging\core" /DOutputDir="..\dist" installer\Traygent.iss
+; Build via: iscc /DAppVersion=1.0.5 /DSourceDir="..\dist\staging\core" /DOutputDir="..\dist" installer\Traygent.iss
 
 #ifndef AppVersion
-  #define AppVersion "1.0.4"
+  #define AppVersion "1.0.5"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\dist\staging\core"

@@ -84,7 +84,7 @@ public sealed record CompatibilityResult(
 /// </summary>
 public static class ComponentManagerClient
 {
-    public const string CurrentCoreVersion = "1.0.4";
+    public const string CurrentCoreVersion = "1.0.5";
     public const int CurrentProtocolVersion = 1;
     public const string OfficialRegistryUrl = "https://raw.githubusercontent.com/thought-git/Traygent-Registry/main/registry.json";
     public const string LatestReleaseApiUrl = "https://api.github.com/repos/thought-git/Traygent/releases/latest";

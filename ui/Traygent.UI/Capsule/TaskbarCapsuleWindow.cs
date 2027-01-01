@@ -162,6 +162,8 @@ public sealed class TaskbarCapsuleWindow : IDisposable
     private long _alertWakeTickMs;
     private bool _isStartMenuForeground;
     private long _lastStartMenuForegroundTickMs;
+    private long _startupSettleUntilTickMs;
+    private int _startupRefreshCount;
     private double _scale = 1.0;
     private TaskbarPlacement _cachedEnv = new(false, 0, 0, 0, false, false, false, 0, 0, 0, 0, 96, 1080);
 
@@ -187,6 +189,7 @@ public sealed class TaskbarCapsuleWindow : IDisposable
         _fgEventProc = OnForegroundChanged;
         _trayZOrderEventProc = OnTrayZOrderEvent;
         _taskbarCreatedMsg = RegisterWindowMessageW("TaskbarCreated");
+        _startupSettleUntilTickMs = Environment.TickCount64 + 15_000;
 
         InitGdiPlus();
         LoadAppIconAssets();
@@ -1507,15 +1510,38 @@ public sealed class TaskbarCapsuleWindow : IDisposable
                 AlphaFormat = AC_SRC_ALPHA
             };
 
+            bool ulwOk;
             if (_isAttached)
             {
                 // Update WS_CHILD layered pixels in-place (NULL pptDst preserves parent-relative SetWindowPos coordinates).
-                _ = UpdateLayeredWindowInPlace(_hwnd, screenDc, 0, ref size, _surfaceDc, ref ptSrc, 0, ref blend, ULW_ALPHA);
+                ulwOk = UpdateLayeredWindowInPlace(_hwnd, screenDc, 0, ref size, _surfaceDc, ref ptSrc, 0, ref blend, ULW_ALPHA);
             }
             else
             {
                 var ptDst = new Win32Shell.POINT { X = _x, Y = _y };
-                _ = UpdateLayeredWindow(_hwnd, screenDc, ref ptDst, ref size, _surfaceDc, ref ptSrc, 0, ref blend, ULW_ALPHA);
+                ulwOk = UpdateLayeredWindow(_hwnd, screenDc, ref ptDst, ref size, _surfaceDc, ref ptSrc, 0, ref blend, ULW_ALPHA);
+            }
+
+            if (!ulwOk && _hwnd != 0 && IsWindow(_hwnd))
+            {
+                // At Windows boot, Explorer/DWM may drop or reject the initial WS_EX_LAYERED surface
+                // right after SetParent. Reset WS_EX_LAYERED once and retry; keep dirty if still rejected.
+                var ex = (uint)GetWindowLongPtrW(_hwnd, GWL_EXSTYLE);
+                _ = SetWindowLongPtrW(_hwnd, GWL_EXSTYLE, (nint)(ex & ~WS_EX_LAYERED));
+                _ = SetWindowLongPtrW(_hwnd, GWL_EXSTYLE, (nint)(ex | WS_EX_LAYERED));
+                if (_isAttached)
+                {
+                    ulwOk = UpdateLayeredWindowInPlace(_hwnd, screenDc, 0, ref size, _surfaceDc, ref ptSrc, 0, ref blend, ULW_ALPHA);
+                }
+                else
+                {
+                    var ptDst = new Win32Shell.POINT { X = _x, Y = _y };
+                    ulwOk = UpdateLayeredWindow(_hwnd, screenDc, ref ptDst, ref size, _surfaceDc, ref ptSrc, 0, ref blend, ULW_ALPHA);
+                }
+                if (!ulwOk)
+                {
+                    _bitmapDirty = true;
+                }
             }
         }
         finally
@@ -1959,6 +1985,7 @@ public sealed class TaskbarCapsuleWindow : IDisposable
         _wasTrayVisible = trayVisible;
         if (justEmerged)
         {
+            _bitmapDirty = true;
             ScheduleZoneProbe(force: true);
         }
 
@@ -2152,6 +2179,9 @@ public sealed class TaskbarCapsuleWindow : IDisposable
     {
         if (msg == _taskbarCreatedMsg && _taskbarCreatedMsg != 0)
         {
+            _startupSettleUntilTickMs = Environment.TickCount64 + 10_000;
+            _startupRefreshCount = 0;
+            _bitmapDirty = true;
             SyncTrayIconVisibility();
             UpdatePositionAndRender(forceShow: false);
             return 0;
@@ -2162,6 +2192,22 @@ public sealed class TaskbarCapsuleWindow : IDisposable
                 if ((uint)wParam == TIMER_ENV_ID)
                 {
                     RefreshShellEnvironment();
+                    // During the first ~15s after boot (or Explorer restart), Explorer's XAML taskbar island
+                    // and TranslucentTB may finish initializing after our initial SetParent. Force periodic
+                    // layered re-commits and Z-order refreshes so the capsule never stays invisible.
+                    if (_visible && Environment.TickCount64 < _startupSettleUntilTickMs)
+                    {
+                        _startupRefreshCount++;
+                        if (_isAttached && (_startupRefreshCount == 3 || _startupRefreshCount == 8))
+                        {
+                            var ex = (uint)GetWindowLongPtrW(_hwnd, GWL_EXSTYLE);
+                            _ = SetWindowLongPtrW(_hwnd, GWL_EXSTYLE, (nint)(ex & ~WS_EX_LAYERED));
+                            _ = SetWindowLongPtrW(_hwnd, GWL_EXSTYLE, (nint)(ex | WS_EX_LAYERED));
+                            _ = SetWindowPos(_hwnd, HWND_TOP, _relX, _relY, _widthPx, _heightPx,
+                                SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                        }
+                        _bitmapDirty = true;
+                    }
                     SyncPositionFast(forceShow: false);
                     if (_cachedEnv.IsVisibleOnScreen)
                     {
